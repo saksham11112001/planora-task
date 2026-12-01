@@ -63,6 +63,11 @@ export const msmeReminders = inngest.createFunction(
             'id, vendor_name, vendor_email, email_count, is_deleted, email_bounced)'
         )
         .eq('status', 'emailed')
+        // Chasing paused by the firm. Distinct from answering: the vendor has
+        // said nothing, so the status stays 'emailed' and the chase resumes
+        // the moment it is un-paused. Set when the firm is handling the vendor
+        // by phone, or the vendor has promised to send the certificate later.
+        .is('reminders_stopped_at', null)
         .eq('vendor.is_deleted', false)
         .eq('vendor.email_bounced', false)
         .gte('email_count', 1)

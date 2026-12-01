@@ -10,8 +10,13 @@ create table if not exists invoice_activity (
   created_at  timestamptz not null default now()
 );
 create index if not exists invoice_activity_invoice_id_idx on invoice_activity(invoice_id);
-alter table  invoice_activity disable row level security;
-grant all on invoice_activity to authenticated, anon, service_role;
+-- RLS on, anon not granted. See the note on invoice_company_codes below, and
+-- close_anon_grants_on_rls_disabled_tables.sql for existing databases.
+alter table  invoice_activity enable row level security;
+grant all on invoice_activity to authenticated, service_role;
+drop policy if exists invoice_activity_org on invoice_activity;
+create policy invoice_activity_org on invoice_activity
+  for all using (org_id = public.user_org_id());
 
 -- ── Group company codes ───────────────────────────────────────────────────────
 create table if not exists invoice_company_codes (
@@ -28,7 +33,14 @@ create table if not exists invoice_company_codes (
   updated_at  timestamptz not null default now()
 );
 create index if not exists invoice_company_codes_org_id_idx on invoice_company_codes(org_id);
-alter table  invoice_company_codes disable row level security;
-grant all on invoice_company_codes to authenticated, anon, service_role;
+-- RLS on, and anon deliberately NOT granted. Both tables here used to disable
+-- RLS and grant all to anon, which served every firm's invoice activity and
+-- company codes to anyone holding the public anon key — and `grant all`
+-- covers INSERT, UPDATE and DELETE, not just reads.
+alter table  invoice_company_codes enable row level security;
+grant all on invoice_company_codes to authenticated, service_role;
+drop policy if exists invoice_company_codes_org on invoice_company_codes;
+create policy invoice_company_codes_org on invoice_company_codes
+  for all using (org_id = public.user_org_id());
 
 notify pgrst, 'reload schema';

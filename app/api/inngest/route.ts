@@ -20,6 +20,7 @@ import { msmeReminders }               from '@/lib/inngest/functions/msmeReminde
 import { engagementEmails }            from '@/lib/inngest/functions/engagementEmails'
 import { weeklyUsageReport }           from '@/lib/inngest/functions/weeklyUsageReport'
 import { onFunctionFailed }            from '@/lib/inngest/functions/onFunctionFailed'
+import { dataRetention }               from '@/lib/inngest/functions/dataRetention'
 
 export const { GET, POST, PUT } = serve({
   client: inngest,
@@ -46,5 +47,6 @@ export const { GET, POST, PUT } = serve({
     engagementEmails,
     weeklyUsageReport,
     onFunctionFailed,
+    dataRetention,
   ],
 })

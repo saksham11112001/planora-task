@@ -1,0 +1,60 @@
+# Automated checks on every push and pull request.
+#
+# WHY THIS EXISTS
+# ---------------
+# next.config.ts sets `typescript.ignoreBuildErrors` and
+# `eslint.ignoreDuringBuilds` to true, which means a type error does not fail
+# the build — it ships. Those flags stay as they are, because turning them off
+# would block deploys on pre-existing lint debt. This workflow is the gate
+# instead: the errors still cannot stop a deploy, but they can no longer pass
+# unnoticed.
+#
+# It matters more than usual here because most changes arrive as large
+# automated batches rather than hand-written commits.
+#
+# WHAT IT DELIBERATELY DOES NOT DO
+# --------------------------------
+# It does not run `next build`. The build reads runtime environment variables
+# that are not available to CI, so it would fail for reasons that have nothing
+# to do with the change under test, and a gate that cries wolf gets ignored.
+# Vercel already builds every push with the real environment, so that coverage
+# is not lost.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# A new push to the same branch makes the previous run irrelevant. Cancelling
+# it keeps queues short on a free runner allowance.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Typecheck and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          # 24 to match local. `npm test` runs TypeScript through
+          # --experimental-strip-types, which needs a recent Node.
+          node-version: '24'
+          cache: npm
+
+      # `ci` not `install`: it installs exactly what package-lock.json pins and
+      # fails if the two have drifted, so CI tests the same tree developers run.
+      - run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Tests
+        run: npm test

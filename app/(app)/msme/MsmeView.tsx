@@ -12,6 +12,7 @@ import type { PresumptionPack } from '@/lib/msme/presumption'
 import * as XLSX from 'xlsx'
 import { MSME_PACKS } from '@/lib/msme/packs'
 import { createClient } from '@/lib/supabase/client'
+import { RecordOfflineModal } from './RecordOfflineModal'
 
 const ACCENT = '#0d9488'
 
@@ -36,6 +37,12 @@ interface Vendor {
   // Chases sent for the SELECTED half-year — what "3/5 sent" means on screen.
   email_count: number
   last_emailed_at: string | null
+  /** 'form' when the vendor filled it in themselves, 'offline' when the firm
+   *  keyed in a reply that arrived by email or on paper. */
+  source: 'form' | 'offline'
+  offline_note: string | null
+  /** Set while chasing is paused for THIS half-year. Null means it runs. */
+  reminders_stopped_at: string | null
   /**
    * Lifetime emails ever sent to this vendor: the billing slot ledger, which
    * never resets.
@@ -109,6 +116,10 @@ export function MsmeView({ userRole, orgName }: Props) {
   const [upgradeBusy,   setUpgradeBusy]   = useState<string | null>(null)
   const [shootingId,    setShootingId]    = useState<string | null>(null)
   const [deletingId,    setDeletingId]    = useState<string | null>(null)
+  // The vendor whose emailed reply is being written down, or null.
+  const [recordingFor,  setRecordingFor]  = useState<Vendor | null>(null)
+  // The vendor whose chase is mid pause/resume, so the button can show it.
+  const [pausingId,     setPausingId]     = useState<string | null>(null)
   const [filterStatus,  setFilterStatus]  = useState<string>('all')
   const [showBounced,   setShowBounced]   = useState(false)
   const [search,        setSearch]        = useState('')
@@ -618,6 +629,37 @@ export function MsmeView({ userRole, orgName }: Props) {
       return
     }
     showToast(`Email sent to ${vendorName} (attempt ${data.attempt}/${intervalDays.length + 1})`)
+    fetchVendors(true)
+  }
+
+  // ── Pause or resume chasing one vendor, without declaring anything ────────
+  //
+  // Separate from recording a reply on purpose. Here the vendor has said
+  // nothing: they promised to send the certificate later, or a partner is
+  // handling them by phone. The status stays as it is and the chase resumes
+  // the moment it is un-paused.
+  async function handleTogglePause(v: Vendor) {
+    if (!periodEnd) { showToast('No reporting period selected', 'error'); return }
+    const paused = !!v.reminders_stopped_at
+    setPausingId(v.id)
+    let res: Response, data: any
+    try {
+      res = await fetch('/api/msme/declarations', {
+        method:  'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body:    JSON.stringify({
+          vendor_id: v.id,
+          period_end: periodEnd,
+          reminders_stopped: !paused,
+        }),
+      })
+      data = await res.json().catch(() => ({}))
+    } catch { setPausingId(null); showToast('Network error — please try again', 'error'); return }
+    setPausingId(null)
+    if (!res.ok) { showToast(data.error ?? 'Could not update reminders', 'error'); return }
+    showToast(paused
+      ? `Reminders resumed for ${v.vendor_name}`
+      : `Reminders paused for ${v.vendor_name}`)
     fetchVendors(true)
   }
 
@@ -1716,6 +1758,24 @@ export function MsmeView({ userRole, orgName }: Props) {
                               {STATUS_LABEL[v.status]}
                             </span>
                           )}
+                          {/* The vendor's own statement and a staff
+                              transcription must not look identical. */}
+                          {v.source === 'offline' && (
+                            <span
+                              title={v.offline_note ?? 'Recorded by your firm from a reply received outside the form'}
+                              style={{ marginLeft: 6, background: '#f1f5f9', color: '#475569', padding: '3px 8px', borderRadius: 12, fontSize: 10, fontWeight: 700 }}
+                            >
+                              ✎ Recorded by firm
+                            </span>
+                          )}
+                          {v.reminders_stopped_at && v.status === 'emailed' && (
+                            <span
+                              title="Reminder emails are paused for this period"
+                              style={{ marginLeft: 6, background: '#fff7ed', color: '#c2410c', padding: '3px 8px', borderRadius: 12, fontSize: 10, fontWeight: 700 }}
+                            >
+                              ⏸ Paused
+                            </span>
+                          )}
                         </td>
                         <td style={{ padding: '12px 14px', color: '#64748b' }}>
                           {v.msme_category ? CAT_LABEL[v.msme_category] : v.is_not_msme ? 'Not MSME' : '—'}
@@ -1732,6 +1792,36 @@ export function MsmeView({ userRole, orgName }: Props) {
                                 style={{ ...primaryBtn, padding: '5px 12px', fontSize: 11 }}
                               >
                                 {shootingId === v.id ? 'Sending…' : v.email_count === 0 ? '✉ Shoot' : '✉ Re-shoot'}
+                              </button>
+                            )}
+                            {/* Write down a reply that arrived by email. Offered
+                                for anyone who has not answered yet — including a
+                                vendor never emailed, since firms chase by phone
+                                too. Marking the period answered is what stops
+                                the chase. */}
+                            {canManage && v.status !== 'submitted' && v.status !== 'not_msme' && (
+                              <button
+                                onClick={e => { e.stopPropagation(); setRecordingFor(v) }}
+                                title="Vendor replied by email — record it and stop reminders"
+                                style={{ ...primaryBtn, padding: '5px 10px', fontSize: 11,
+                                         background: '#fff', color: ACCENT, border: `1px solid ${ACCENT}66` }}
+                              >
+                                📥 Record reply
+                              </button>
+                            )}
+                            {/* Pause chasing without an answer. Only meaningful
+                                once a chase is actually running. */}
+                            {canManage && v.status === 'emailed' && (
+                              <button
+                                onClick={e => { e.stopPropagation(); handleTogglePause(v) }}
+                                disabled={pausingId === v.id}
+                                title={v.reminders_stopped_at
+                                  ? 'Reminders are paused — resume them'
+                                  : 'Pause reminders without recording a reply'}
+                                style={{ background: 'none', border: 'none', cursor: 'pointer',
+                                         fontSize: 13, padding: '2px 4px', lineHeight: 1 }}
+                              >
+                                {pausingId === v.id ? '…' : v.reminders_stopped_at ? '▶' : '⏸'}
                               </button>
                             )}
                             {(v.status === 'submitted' || v.status === 'not_msme') && (
@@ -2373,7 +2463,19 @@ export function MsmeView({ userRole, orgName }: Props) {
           }}
           /* Any open dialog hides the tour, so its backdrop can never sit on
              top of the form the current step is asking the user to fill in. */
-          paused={showAdd || showImport || showUpgrade || showSettings || showGstModal || showContactModal || showCerts || showBounced || !!presumption || showReports || showLedger}
+          paused={showAdd || showImport || showUpgrade || showSettings || showGstModal || showContactModal || showCerts || showBounced || !!presumption || showReports || showLedger || !!recordingFor}
+        />
+      )}
+
+      {/* ── Record a reply that arrived outside the form ── */}
+      {recordingFor && (
+        <RecordOfflineModal
+          vendor={recordingFor}
+          periodEnd={periodEnd}
+          periodLabel={period?.label}
+          onClose={() => setRecordingFor(null)}
+          onSaved={msg => { setRecordingFor(null); showToast(msg); fetchVendors(true) }}
+          onError={msg => showToast(msg, 'error')}
         />
       )}
 

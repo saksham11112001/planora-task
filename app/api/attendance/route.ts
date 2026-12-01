@@ -8,6 +8,30 @@ import { getApiOrgMembership }    from '@/lib/supabase/apiActiveOrg'
 import { dbError }                from '@/lib/api-error'
 import { orgToday }               from '@/lib/attendance/orgDay'
 import { isIsoDate, isAttendanceStatus } from '@/lib/attendance'
+import { fetchAllRows }            from '@/lib/supabase/fetchAll'
+
+/**
+ * Widest window this endpoint will answer, in days.
+ *
+ * One financial year plus a day, so a full-year export still works while a
+ * caller cannot ask for all history at once. Refused loudly rather than
+ * trimmed, because a silently shortened window reads as "those people were
+ * absent".
+ */
+const MAX_RANGE_DAYS = 366
+
+/**
+ * Row ceiling for one response.
+ *
+ * Paged, so the result is complete up to this point rather than cut at
+ * PostgREST's max-rows. The previous `.limit(1000)` was exactly that cut: a
+ * firm asking for a team month would have passed 1000 rows with around 35
+ * staff, lost the rest, and been told nothing — the same silent truncation
+ * that lost CA compliance tasks.
+ */
+const MAX_ROWS = 10_000
+
+const DAY_MS = 86_400_000
 
 const SELECT = `
   id, org_id, user_id, work_date, check_in_at, check_out_at,
@@ -63,22 +87,48 @@ export async function GET(request: NextRequest) {
   const from = isIsoDate(sp.get('from')) ? sp.get('from')! : today
   const to   = isIsoDate(sp.get('to'))   ? sp.get('to')!   : today
 
-  let q = admin.from('attendance_records').select(SELECT)
-    .eq('org_id', mb.org_id)
-    .gte('work_date', from)
-    .lte('work_date', to)
-
-  if (!canSeeAll) {
-    // Hard scope: a member without view_all only ever reads their own rows,
-    // whatever user_id they pass.
-    q = q.eq('user_id', user.id)
-  } else if (sp.get('user_id')) {
-    q = q.eq('user_id', sp.get('user_id')!)
+  // A reversed window would silently return nothing, which reads as "nobody
+  // attended" rather than "you asked for an impossible range".
+  if (from > to) {
+    return NextResponse.json({ error: '`from` must not be after `to`' }, { status: 400 })
+  }
+  const spanDays = Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / DAY_MS) + 1
+  if (spanDays > MAX_RANGE_DAYS) {
+    return NextResponse.json(
+      { error: `Date range too wide — ask for at most ${MAX_RANGE_DAYS} days` },
+      { status: 400 },
+    )
   }
 
-  const { data, error } = await q.order('work_date', { ascending: false }).limit(1000)
+  // Scope decided once, then applied inside the pager. Building the filters
+  // per page keeps every page identical apart from its range.
+  const scopedUserId = !canSeeAll
+    // Hard scope: a member without view_all only ever reads their own rows,
+    // whatever user_id they pass.
+    ? user.id
+    : (sp.get('user_id') || null)
+
+  const { data, error, truncated } = await fetchAllRows<Record<string, unknown>>(
+    (lo, hi) => {
+      let q = admin.from('attendance_records').select(SELECT)
+        .eq('org_id', mb.org_id)
+        .gte('work_date', from)
+        .lte('work_date', to)
+      if (scopedUserId) q = q.eq('user_id', scopedUserId)
+      // work_date alone is not unique — many members share a date — so a page
+      // boundary could repeat one row and drop another. id breaks the tie.
+      return q
+        .order('work_date', { ascending: false })
+        .order('id',        { ascending: true })
+        .range(lo, hi)
+    },
+    { maxRows: MAX_ROWS },
+  )
+
   if (error) return NextResponse.json(dbError(error, 'attendance:list'), { status: 500 })
-  return NextResponse.json({ data: data ?? [], today })
+  // Reported, never hidden. The caller can say the view is partial instead of
+  // quietly presenting it as the whole picture.
+  return NextResponse.json({ data: data ?? [], today, truncated })
 }
 
 /**

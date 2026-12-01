@@ -51,7 +51,9 @@ export const DECLARATION_COLS =
   'id, org_id, vendor_id, period_end, status, is_not_msme, udyam_number, pan, ' +
   'udyam_registered_on, msme_category, nature_of_business, outstanding_amount, ' +
   'cert_url, proof_url, declarant_name, declared_at, consent_at, submitted_at, ' +
-  'email_count, last_emailed_at, email_bounced, bounce_reason, created_at, updated_at'
+  'email_count, last_emailed_at, email_bounced, bounce_reason, created_at, updated_at, ' +
+  'source, recorded_by, offline_note, reminders_stopped_at, reminders_stopped_by, ' +
+  'reminders_stopped_reason'
 
 export interface Declaration {
   id:          string
@@ -76,6 +78,16 @@ export interface Declaration {
   last_emailed_at:     string | null
   email_bounced:       boolean
   bounce_reason:       string | null
+  /** 'form' when the vendor filled it in, 'offline' when the firm keyed in
+   *  what the vendor sent by email or on paper. */
+  source:              'form' | 'offline'
+  recorded_by:         string | null
+  offline_note:        string | null
+  /** Set while the firm has chosen to stop chasing without an answer. Null
+   *  means chasing proceeds normally. */
+  reminders_stopped_at:     string | null
+  reminders_stopped_by:     string | null
+  reminders_stopped_reason: string | null
 }
 
 /**
@@ -89,6 +101,10 @@ export const MIRRORED_FIELDS = [
   'msme_category', 'nature_of_business', 'outstanding_amount',
   'cert_url', 'proof_url', 'declarant_name', 'declared_at', 'consent_at',
   'submitted_at',
+  // How the latest declaration arrived. Mirrored because the vendors list the
+  // firm actually looks at reads the vendor row, and "the vendor declared
+  // this" and "we typed this in from their email" must not look identical.
+  'source',
 ] as const
 
 /**
