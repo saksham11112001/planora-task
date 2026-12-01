@@ -10,8 +10,16 @@ create table if not exists client_groups (
   updated_at  timestamptz not null default now()
 );
 create index if not exists client_groups_org_id_idx on client_groups(org_id);
-alter table  client_groups disable row level security;
-grant all on client_groups to authenticated, anon, service_role;
+-- RLS on, and anon deliberately NOT granted. This table used to disable RLS
+-- and grant all to anon, which served every firm's client groupings to anyone
+-- holding the public anon key. See
+-- close_anon_grants_on_rls_disabled_tables.sql, which repairs databases where
+-- the old version already ran.
+alter table  client_groups enable row level security;
+grant all on client_groups to authenticated, service_role;
+drop policy if exists client_groups_org on client_groups;
+create policy client_groups_org on client_groups
+  for all using (org_id = public.user_org_id());
 
 -- ── Add group_id to clients ────────────────────────────────────────────────────
 alter table clients
