@@ -10,9 +10,8 @@ import { currentPeriod, isValidPeriodEnd, describePeriod } from '@/lib/msme/peri
 import {
   ensureDeclaration, getDeclaration, getPreviousDeclaration, syncVendorMirror,
 } from '@/lib/msme/declarations'
+import { buildDeclarationFields }    from '@/lib/msme/declarationInput'
 import crypto                        from 'crypto'
-
-const UDYAM_REGEX = /^UDYAM-[A-Z]{2}-\d{2}-\d{7}$/
 
 const TOKEN_COLS = 'id, vendor_id, org_id, expires_at, used_at, period_end, created_at'
 
@@ -183,75 +182,27 @@ export async function POST(
 
   // The patch is identical whichever table it lands in, so the two write
   // paths below cannot drift in what they store.
-  let patch: Record<string, unknown>
-
-  if (is_not_msme) {
-    // Non-MSME declaration path
-    if (!declarant_name?.trim()) {
-      return NextResponse.json({ error: 'Please enter your name for the declaration' }, { status: 400 })
-    }
-    patch = {
-      status: 'not_msme',
-      is_not_msme: true,
-      declarant_name: declarant_name.trim(),
-      declared_at: now,
-      submitted_at: now,
-      consent_at: now,
-      // Clear the MSME-only details that carry-forward pre-filled.
-      //
-      // A vendor who declared as an MSME last half-year arrives with their
-      // Udyam number, category and certificate already copied in. If they now
-      // declare they are NOT an MSME, leaving those behind would store — and
-      // export — a non-MSME declaration carrying a Udyam registration, which
-      // is a contradiction an auditor would rightly question.
-      //
-      // Nothing is lost: the previous period's declaration still holds them.
-      udyam_number:        null,
-      pan:                 null,
-      udyam_registered_on: null,
-      msme_category:       null,
-      nature_of_business:  null,
-      outstanding_amount:  null,
-      cert_url:            null,
-      proof_url:           null,
-    }
-  } else {
-    // MSME submission path
-    if (!udyam_number?.trim()) {
-      return NextResponse.json({ error: 'Udyam Registration Number is required' }, { status: 400 })
-    }
-    const udyamClean = udyam_number.trim().toUpperCase()
-    if (!UDYAM_REGEX.test(udyamClean)) {
-      return NextResponse.json({
-        error: 'Invalid Udyam number format. Expected: UDYAM-XX-00-0000000 (e.g. UDYAM-MH-15-0012345)',
-      }, { status: 400 })
-    }
-    if (!msme_category || !['micro', 'small', 'medium'].includes(msme_category)) {
-      return NextResponse.json({ error: 'Please select an MSME category' }, { status: 400 })
-    }
-    if (!nature_of_business || !['manufacturer', 'service_provider', 'trader'].includes(nature_of_business)) {
-      return NextResponse.json({ error: 'Please select nature of business' }, { status: 400 })
-    }
-    if (outstanding_amount !== undefined && outstanding_amount !== null && outstanding_amount !== '') {
-      const amt = Number(outstanding_amount)
-      if (isNaN(amt) || amt < 0) {
-        return NextResponse.json({ error: 'Outstanding amount must be a non-negative number' }, { status: 400 })
-      }
-    }
-    patch = {
-      status: 'submitted',
-      is_not_msme: false,
-      udyam_number: udyamClean,
-      msme_category,
-      nature_of_business,
-      outstanding_amount: outstanding_amount !== '' && outstanding_amount !== null && outstanding_amount !== undefined
-        ? Number(outstanding_amount) : null,
-      cert_url:  cert_url  ?? null,
-      proof_url: proof_url ?? null,
-      submitted_at: now,
-      consent_at: now,
-    }
-  }
+  //
+  // Validation and field-building live in lib/msme/declarationInput.ts because
+  // a declaration can also be keyed in by the firm when a vendor emails their
+  // certificate instead of using this form. Both routes feed the same column
+  // on the same row and the same statutory return, so a value this form
+  // rejects must not be storable through the office path either.
+  //
+  // consent_at is added HERE and only here: it records the DPDP tick-box this
+  // vendor actually saw, and nobody can tick that on a vendor's behalf.
+  const built = buildDeclarationFields({
+    is_not_msme,
+    declarant_name,
+    udyam_number,
+    msme_category,
+    nature_of_business,
+    outstanding_amount,
+    cert_url,
+    proof_url,
+  }, now)
+  if (!built.ok) return NextResponse.json({ error: built.error }, { status: 400 })
+  const patch: Record<string, unknown> = { ...built.fields, consent_at: now }
 
   // Write the period's declaration, then re-sync the vendor row from it.
   const declaration = await ensureDeclaration(admin, {

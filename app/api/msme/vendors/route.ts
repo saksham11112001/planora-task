@@ -180,6 +180,14 @@ export async function GET(req: NextRequest) {
       // Chases sent for THIS half-year — what "3/5 sent" should mean.
       email_count:         d?.email_count         ?? 0,
       last_emailed_at:     d?.last_emailed_at     ?? null,
+      // How the declaration arrived: the vendor filled the form, or the firm
+      // keyed in what the vendor emailed. The list has to distinguish the
+      // vendor's own statement from staff transcription.
+      source:              d?.source              ?? 'form',
+      offline_note:        d?.offline_note        ?? null,
+      // Whether chasing is paused for this period. Per-period, like the chase
+      // counter: a pause set for September must not silence March.
+      reminders_stopped_at: d?.reminders_stopped_at ?? null,
 
       // ── lifetime, from the vendor master ──
       // The billing slot ledger. Kept under its own name because the UI needs
