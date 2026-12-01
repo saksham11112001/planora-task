@@ -31,8 +31,14 @@ import { chunk, PAGE_SIZE }  from '@/lib/supabase/fetchAll'
  * rather than in one statement.
  */
 
-/** Read ids first, delete by primary key. An open-ended DELETE over a large
- *  table is itself unbounded work, and this job exists to bound things. */
+/**
+ * Most rows one run will remove from one table.
+ *
+ * Ids are read first and rows deleted by primary key, in pages. An open-ended
+ * `DELETE ... WHERE created_at < cutoff` is itself unbounded work, and this
+ * job exists to bound things — a cleanup that saturates the database is the
+ * problem it is meant to prevent.
+ */
 const MAX_DELETE_PER_TABLE = 5_000
 
 function envDays(name: string, fallback: number): number {
@@ -48,32 +54,54 @@ async function sweep(
   extra?: (q: any) => any,
 ): Promise<number> {
   const admin = createAdminClient()
-
-  let q = admin.from(table).select('id').lt(column, cutoffIso)
-  if (extra) q = extra(q)
-
-  const { data: rows, error } = await q
-    .order(column, { ascending: true })
-    .limit(Math.min(MAX_DELETE_PER_TABLE, PAGE_SIZE))
-
-  if (error) {
-    console.error(`[retention] ${table}: could not read expired rows —`, error.message)
-    return 0
-  }
-  if (!rows?.length) return 0
-
   let deleted = 0
-  for (const ids of chunk(rows.map(r => r.id))) {
-    const { error: delErr } = await admin.from(table).delete().in('id', ids)
-    if (delErr) {
-      // Stop rather than hammer a failing table; next week picks it up.
-      console.error(`[retention] ${table}: delete failed —`, delErr.message)
+
+  // Batched, and looped up to the ceiling.
+  //
+  // A single pass cannot clear more than PostgREST's max-rows, so a weekly job
+  // that read one page would remove at most 1000 rows a week. Measured against
+  // the real database that was hopeless: notification_queue held 38,882
+  // expired rows, which one page a week would take nine months to clear while
+  // new rows kept arriving. The ceiling is still the ceiling — this just
+  // reaches it instead of stopping at a tenth of it.
+  while (deleted < MAX_DELETE_PER_TABLE) {
+    const pageSize = Math.min(PAGE_SIZE, MAX_DELETE_PER_TABLE - deleted)
+
+    let q = admin.from(table).select('id').lt(column, cutoffIso)
+    if (extra) q = extra(q)
+
+    const { data: rows, error } = await q
+      .order(column, { ascending: true })
+      .limit(pageSize)
+
+    if (error) {
+      console.error(`[retention] ${table}: could not read expired rows —`, error.message)
       break
     }
-    deleted += ids.length
+    // Nothing left that matches: the table is inside its window.
+    if (!rows?.length) break
+
+    let failed = false
+    for (const ids of chunk(rows.map(r => r.id))) {
+      const { error: delErr } = await admin.from(table).delete().in('id', ids)
+      if (delErr) {
+        // Stop rather than hammer a failing table; next week picks it up.
+        console.error(`[retention] ${table}: delete failed —`, delErr.message)
+        failed = true
+        break
+      }
+      deleted += ids.length
+    }
+    if (failed) break
+
+    // A short page means the rows ran out, so re-querying would return
+    // nothing. Stopping here saves a pointless round trip.
+    if (rows.length < pageSize) break
   }
 
-  console.log(`[retention] ${table}: removed ${deleted} row(s) older than ${cutoffIso}`)
+  if (deleted > 0) {
+    console.log(`[retention] ${table}: removed ${deleted} row(s) older than ${cutoffIso}`)
+  }
   return deleted
 }
 

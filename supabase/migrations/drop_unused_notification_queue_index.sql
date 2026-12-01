@@ -1,0 +1,26 @@
+-- ============================================================================
+-- Drop the notification_queue index nothing has ever used
+-- ============================================================================
+--
+-- idx_notif_queue_pending covers (org_id, sent_at) WHERE sent_at IS NULL.
+--
+-- pg_stat_user_indexes reports 0 scans against it on the live database, and
+-- the code agrees. Only one query in the whole product filters that table by
+-- org_id and a null sent_at — getPendingForOrg() in lib/email/queue.ts — and
+-- that function is exported but never called from anywhere. The digest, which
+-- is the real consumer, is platform-wide and never mentions org_id, so this
+-- index could not serve it. That mismatch is what made the evening digest
+-- read and sort the entire table, and it is why
+-- add_notification_queue_pending_created_index.sql exists.
+--
+-- An index that is never read is not free: every insert into the queue has to
+-- maintain it, and every notification the product sends inserts a row.
+--
+-- Keep idx_notif_queue_pending_created and idx_notif_queue_sent_at. Both were
+-- created recently, so a low or zero scan count on those two means "not yet",
+-- not "never".
+--
+-- Safe to re-run. CONCURRENTLY so writers are not blocked while it drops,
+-- which means it cannot run inside a transaction block — run it on its own.
+
+DROP INDEX CONCURRENTLY IF EXISTS idx_notif_queue_pending;
