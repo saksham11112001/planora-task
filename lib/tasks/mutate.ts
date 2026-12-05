@@ -35,6 +35,7 @@
  *     body drifted out of step with the row until the next refetch.
  */
 import { safeFetchJson } from '../http/safeFetch.ts'
+import { composeFailure } from '../http/mutate.ts'
 import { refusedFieldsMessage } from './editableFields.ts'
 import { toast } from '../../store/appStore.ts'
 
@@ -49,8 +50,8 @@ export interface SaveTaskOptions {
    * once, instead of firing one toast per task.
    */
   silent?: boolean
-  /** Shown when the server gives no message of its own. */
-  fallback?: string
+  /** Extra context only the caller knows, prepended to whatever went wrong. */
+  context?: string
   /** Injected in tests so behaviour can be checked without a network. */
   fetchImpl?: typeof fetch
   /** Injected in tests so the message can be asserted without a toast store. */
@@ -91,7 +92,7 @@ export async function saveTask<T = Record<string, unknown>>(
 
   if (!res.ok) {
     opts.rollback?.()
-    const message = res.error || opts.fallback || 'Could not save that change.'
+    const message = composeFailure(opts.context, res.error)
     if (!opts.silent) notify(message)
     return { ok: false, error: message, code: res.code, status: res.status, refused: [] }
   }
@@ -123,7 +124,9 @@ export async function removeTask(
   )
   if (!res.ok) {
     opts.rollback?.()
-    const message = res.error || opts.fallback || 'Could not delete that task.'
+    // No default context here: "Could not delete that task. You cannot delete
+    // this task" says the same thing twice. The server's reason stands alone.
+    const message = composeFailure(opts.context, res.error)
     if (!opts.silent) notify(message)
     return { ok: false, error: message, refused: [] }
   }

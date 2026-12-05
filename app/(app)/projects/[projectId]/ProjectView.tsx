@@ -231,7 +231,7 @@ export function ProjectView({ project, tasks: initialTasks, members, clients, de
       status: newStatus,
       completed_at: newStatus === 'completed' ? new Date().toISOString() : null,
     }, {
-      fallback: 'Could not save the subtask. Please try again.',
+      context: 'Could not save the subtask. Please try again.',
       rollback: () => setSubtaskData(p => ({
         ...p,
         [parentId]: (p[parentId] ?? []).map(s => s.id === subId ? { ...s, status: prevStatus } : s),
@@ -243,7 +243,7 @@ export function ProjectView({ project, tasks: initialTasks, members, clients, de
     if (updatedSubs.length > 0 && updatedSubs.every(s => s.status === 'completed')) {
       const parentRes = await saveTask(parentId, {
         status: 'completed', completed_at: new Date().toISOString(),
-      }, { fallback: 'Subtasks are done, but the task could not be closed. Please try again.' })
+      }, { context: 'Subtasks are done, but the task could not be closed. Please try again.' })
       if (parentRes.ok) toast.success('All subtasks done — task completed! 🎉')
     }
     startT(() => router.refresh())

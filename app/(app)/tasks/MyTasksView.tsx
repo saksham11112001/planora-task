@@ -2001,7 +2001,7 @@ export function MyTasksView({
             const res = await saveTask(task.id, {
               status: 'completed', completed_at: new Date().toISOString(),
             }, {
-              fallback: 'Could not save — the task is still open. Please try again.',
+              context: 'Could not save — the task is still open. Please try again.',
               rollback: () => {
                 setTasks(prev => prev.map(t => t.id === task.id
                   ? { ...t, status: prevStatus, completed_at: prevCompletedAt } : t))

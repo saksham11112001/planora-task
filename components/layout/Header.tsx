@@ -8,7 +8,7 @@ import { Search, Plus, Bell, ChevronDown, CheckSquare, FolderOpen,
 import Link              from 'next/link'
 import { ThemeToggle }   from '@/components/theme/ThemeToggle'
 import { createClient }  from '@/lib/supabase/client'
-import { useAppStore }   from '@/store/appStore'
+import { useAppStore, toast } from '@/store/appStore'
 import { cn }            from '@/lib/utils/cn'
 import { fmtDate }       from '@/lib/utils/format'
 
@@ -138,9 +138,23 @@ export function Header({ onMenuClick }: { onMenuClick?: () => void } = {}) {
       fd.append('message', reportText.trim())
       fd.append('url', typeof window !== 'undefined' ? window.location.href : '')
       reportFiles.forEach(f => fd.append('files', f))
-      await fetch('/api/report-issue', { method: 'POST', body: fd })
-      setReportOpen(false); setReportText(''); setReportFiles([])
-      // show a simple inline success (no external toast import needed)
+      // This was a bare await inside an empty catch, and the dialog closed and
+      // cleared itself regardless. A problem report that never reached the
+      // server looked exactly like one that did — on the button whose entire
+      // job is telling us something is broken.
+      let ok = false
+      try {
+        const res = await fetch('/api/report-issue', { method: 'POST', body: fd })
+        ok = res.ok
+      } catch { ok = false }
+      if (ok) {
+        setReportOpen(false); setReportText(''); setReportFiles([])
+        toast.success('Thanks — your report has been sent')
+      } else {
+        // Deliberately keeps the dialog open and the text intact, so nothing
+        // the user typed is lost to a retry.
+        toast.error('Could not send your report. Please check your connection and try again.')
+      }
     } catch {}
     setReportSending(false)
   }

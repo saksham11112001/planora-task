@@ -156,7 +156,7 @@ export function InboxView({ tasks, members, clients, currentUserId, userRole, ca
         // as done while it was still open on the server.
         const parentRes = await saveTask(parentId, {
           status: 'completed', completed_at: new Date().toISOString(),
-        }, { fallback: 'Subtasks are done, but the task could not be closed. Please try again.' })
+        }, { context: 'Subtasks are done, but the task could not be closed. Please try again.' })
         if (parentRes.ok) {
           setLocalTasks(prev => prev.map(t => t.id===parentId && { ...t, status:'completed' } || t))
           toast.success('All subtasks done — task completed! 🎉')
@@ -889,7 +889,7 @@ export function InboxView({ tasks, members, clients, currentUserId, userRole, ca
                 // to the success toast, so the row sat there ticked and the
                 // person was told it saved when nothing had been written.
                 const res = await saveTask(task.id, { status:'completed', completed_at:new Date().toISOString() }, {
-                  fallback: 'Could not save — the task is still open. Please try again.',
+                  context: 'Could not save — the task is still open. Please try again.',
                   rollback: () => setLocalTasks(prev => prev.map(t => t.id===task.id && { ...t, status: prevStatus, completed_at: prevCompletedAt } || t)),
                 })
                 setCompleting(p => { const s=new Set(p); s.delete(task.id); return s })

@@ -219,6 +219,7 @@ export function NewClientForm({ members = [] }: { members?: Member[] }) {
       trackEvent(EVENTS.CLIENT_CREATED, safeProps({ source: 'clients_new', gst_prefilled: !!gstCustomFields }))
       const clientId = clientData.data.id
 
+      let createdTaskCount = 0
       if (selectedCount > 0) {
         const taskPromises = selectedTasks.map(task => {
           const sel = selection[task.title]
@@ -245,12 +246,24 @@ export function NewClientForm({ members = [] }: { members?: Member[] }) {
             }),
           })
         })
-        await Promise.allSettled(taskPromises)
+        // allSettled was awaited and then DISCARDED, and a 4xx response is a
+        // fulfilled promise, not a rejected one. So a client could be created
+        // with none of its compliance tasks while the toast below announced
+        // every one of them as created.
+        const outcomes = await Promise.allSettled(taskPromises)
+        createdTaskCount = outcomes.filter(o =>
+          o.status === 'fulfilled' && (o.value as Response | undefined)?.ok).length
       }
 
-      toast.success(
-        `${form.name} added${selectedCount > 0 ? ` · ${selectedCount} compliance task${selectedCount !== 1 ? 's' : ''} created` : ''}!`
-      )
+      if (selectedCount > 0 && createdTaskCount < selectedCount) {
+        toast.error(
+          `${form.name} was added, but only ${createdTaskCount} of ${selectedCount} compliance tasks could be created. Add the rest from the client's page.`
+        )
+      } else {
+        toast.success(
+          `${form.name} added${selectedCount > 0 ? ` · ${selectedCount} compliance task${selectedCount !== 1 ? 's' : ''} created` : ''}!`
+        )
+      }
       router.push(`/clients/${clientId}`)
     } catch {
       setError('Network error — please try again')
