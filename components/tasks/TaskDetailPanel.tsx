@@ -9,6 +9,7 @@ import { X, ThumbsUp, ThumbsDown, Flag, Calendar, User, Briefcase, Send, Clock, 
 import { FREQ_LABEL, FrequencyPickerButton } from '@/components/tasks/InlineRecurringTask'
 import { nextOccurrence, inferGranularFrequency, shiftDays } from '@/lib/utils/recurringSchedule'
 import { cn }             from '@/lib/utils/cn'
+import { saveTask }       from '@/lib/tasks/mutate'
 import { PRIORITY_CONFIG, STATUS_CONFIG } from '@/types'
 import type { Task }      from '@/types'
 import { toast }          from '@/store/appStore'
@@ -266,14 +267,6 @@ export function TaskDetailPanel({ task, members, clients, currentUserId, userRol
     titleRef.current.style.height = titleRef.current.scrollHeight + 'px'
   }, [title])
 
-  /* Clear pending save timers when panel closes */
-  useEffect(() => {
-    if (!task && saveTimerRef.current) {
-      clearTimeout(saveTimerRef.current)
-      saveTimerRef.current = null
-    }
-  }, [task])
-
   /* Escape to close */
   useEffect(() => {
     const h = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
@@ -282,6 +275,13 @@ export function TaskDetailPanel({ task, members, clients, currentUserId, userRol
   }, [onClose])
 
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  /** The edit the debounce is holding, tagged with the task it belongs to, so
+   *  it can still be delivered after the panel has stopped showing that task. */
+  const pendingSaveRef = useRef<{ taskId: string; fields: Record<string, unknown> } | null>(null)
+  /** Declared before the flush-on-unmount effect so React runs this cleanup
+   *  first: a flush after unmount must still send, but must not setState. */
+  const mountedRef = useRef(true)
+  useEffect(() => () => { mountedRef.current = false }, [])
 
   /** Resolve sentinel frequency values to the actual stored string */
   function resolveFrequency(freq: string): string {
@@ -292,39 +292,99 @@ export function TaskDetailPanel({ task, members, clients, currentUserId, userRol
     return freq
   }
 
-  /* generic PATCH helper — fires and forgets UI state; rolls back on fail */
-  const patch = useCallback(async (fields: Record<string, unknown>, rollback?: () => void) => {
-    if (!task) return
-    setIsSaving(true)
-    setIsSaved(false)
-    const res = await fetch(`/api/tasks/${task.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(fields),
-    })
-    setIsSaving(false)
-    if (!res.ok) {
-      const d = await res.json().catch(() => ({}))
-      toast.error(d.error ?? 'Could not save — change reverted')
-      rollback?.()   // restore previous field value
-      return
+  /* Save against an EXPLICIT id rather than whatever the panel is showing now,
+   * so a pending edit survives the panel closing or moving to another task.
+   * Goes through saveTask(), which cannot throw on a dropped connection — the
+   * old bare `await fetch` threw straight past the rollback and the toast
+   * below it, leaving the edit on screen looking saved. */
+  const patchById = useCallback(async (
+    taskId: string,
+    fields: Record<string, unknown>,
+    rollback?: () => void,
+  ) => {
+    if (mountedRef.current) { setIsSaving(true); setIsSaved(false) }
+    const res = await saveTask<Record<string, unknown>>(taskId, fields, { rollback })
+    if (mountedRef.current) setIsSaving(false)
+    if (!res.ok) return   // saveTask has already rolled back and reported
+    // Carry the server's own implicit writes back (approval_status and
+    // completed_at cleared on reopen, parent auto-complete).
+    const serverData = res.data
+    if (res.refused.length) {
+      // Some of what we sent was not written. The row the server returned is
+      // the only truth here — echoing `fields` would push the refused value
+      // into the list behind the panel, where it would sit until a refetch
+      // quietly replaced it.
+      if (serverData && typeof serverData === 'object') onUpdated?.(serverData)
+    } else {
+      onUpdated?.(serverData && typeof serverData === 'object' ? { ...fields, ...serverData } : fields)
     }
-    // Read server response to capture server-side implicit changes
-    // (e.g. approval_status/completed_at cleared on reopen, parent auto-complete)
-    const { data: serverData } = await res.json().catch(() => ({}))
-    onUpdated?.(serverData && typeof serverData === 'object' ? { ...fields, ...serverData } : fields)
-    // Brief "Saved ✓" flash
+    // A partial save must not flash "Saved ✓" — saveTask has already named the
+    // fields that were refused.
+    if (!mountedRef.current || res.refused.length) return
     if (savedTimerRef.current) clearTimeout(savedTimerRef.current)
     setIsSaved(true)
     savedTimerRef.current = setTimeout(() => setIsSaved(false), 2000)
-  }, [task, onUpdated])
+  }, [onUpdated])
+
+  const patch = useCallback((fields: Record<string, unknown>, rollback?: () => void) => {
+    if (!task) return Promise.resolve()
+    return patchById(task.id, fields, rollback)
+  }, [task, patchById])
 
   /* debounced patch — for text fields that change frequently */
   const patchDebounced = useCallback((fields: Record<string, unknown>, delay = 600) => {
-    if (!task) return  // guard: don't save if panel is closing
+    if (!task) return
+    const held = pendingSaveRef.current
+    if (held && held.taskId !== task.id) {
+      // The panel moved to another task while an edit was still waiting.
+      // Deliver it rather than overwrite it.
+      pendingSaveRef.current = null
+      void patchById(held.taskId, held.fields)
+    }
+    // MERGE, don't replace. Title and description share one timer, so
+    // replacing meant typing a title and then a description inside the same
+    // window silently dropped the title.
+    pendingSaveRef.current = {
+      taskId: task.id,
+      fields: held && held.taskId === task.id ? { ...held.fields, ...fields } : fields,
+    }
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
-    saveTimerRef.current = setTimeout(() => patch(fields), delay)
-  }, [patch, task])
+    saveTimerRef.current = setTimeout(() => {
+      saveTimerRef.current = null
+      const pending = pendingSaveRef.current
+      pendingSaveRef.current = null
+      if (pending) void patchById(pending.taskId, pending.fields)
+    }, delay)
+  }, [patchById, task])
+
+  /** Deliver whatever the debounce is holding, now. Safe to call twice: the
+   *  pending edit is taken before it is sent. */
+  const flushPendingSave = useCallback(() => {
+    if (saveTimerRef.current) { clearTimeout(saveTimerRef.current); saveTimerRef.current = null }
+    const pending = pendingSaveRef.current
+    pendingSaveRef.current = null
+    if (pending) void patchById(pending.taskId, pending.fields)
+  }, [patchById])
+
+  /* Some screens unmount the panel instead of passing task={null}. Flush there
+   * too, or the same edit is lost on exactly those screens. */
+  const flushRef = useRef(flushPendingSave)
+  flushRef.current = flushPendingSave
+  useEffect(() => () => { flushRef.current() }, [])
+
+  /* The panel is closing. SEND the pending edit — never drop it.
+   *
+   * This used to clearTimeout() and walk away. Title and description save on a
+   * 600-800ms debounce, so closing inside that window threw the edit away with
+   * no error and no sign anything had happened. onBlur covered clicking away,
+   * but Escape calls onClose() directly and never fires blur — so typing a
+   * title and pressing Escape lost it, while waiting a second first saved it.
+   * Identical actions, different outcomes, decided by how fast the user moved.
+   * That was the single biggest source of "sometimes it saves, sometimes it
+   * doesn't". */
+  useEffect(() => {
+    if (!task) flushPendingSave()
+  }, [task, flushPendingSave])
 
 
   /* convert one-time task to recurring */
@@ -1264,7 +1324,7 @@ export function TaskDetailPanel({ task, members, clients, currentUserId, userRol
                 ref={titleRef}
                 value={title}
                 onChange={e => { if (!canEdit) return; setTitle(e.target.value); patchDebounced({ title: e.target.value }) }}
-                onBlur={() => { if (!canEdit) return; if (saveTimerRef.current) { clearTimeout(saveTimerRef.current); saveTimerRef.current = null; if (task && title !== task.title) patch({ title }) } }}
+                onBlur={() => { if (!canEdit) return; flushPendingSave() }}
                 rows={1}
                 readOnly={!canEdit}
                 className={cn(
@@ -1279,7 +1339,7 @@ export function TaskDetailPanel({ task, members, clients, currentUserId, userRol
                 <textarea
                   value={description}
                   onChange={e => { if (!canEdit) return; setDescription(e.target.value); patchDebounced({ description: e.target.value || null }, 800) }}
-                  onBlur={() => { if (!canEdit) return; if (saveTimerRef.current) { clearTimeout(saveTimerRef.current); saveTimerRef.current = null; } if (task && description !== (task.description ?? '')) patch({ description: description || null }) }}
+                  onBlur={() => { if (!canEdit) return; flushPendingSave() }}
                   placeholder={canEdit ? 'Add a description…' : ''}
                   rows={2}
                   readOnly={!canEdit}
