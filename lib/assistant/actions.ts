@@ -71,6 +71,21 @@ export const STATUSES = ['todo', 'in_progress', 'in_review', 'completed', 'cance
  * `strict: true` with `additionalProperties: false` keeps the arguments
  * schema-valid, but it does NOT make them *correct* — an id can still be
  * invented, and a date can still be nonsense. Hence the validation below.
+ *
+ * NO NULLABLE UNION TYPES. Every optional field is a plain type left out of
+ * `required`, never `type: ['string', 'null']`. Two reasons, in order:
+ *
+ *   1. A strict request allows at most 16 parameters that use a union type or
+ *      a type array, counted across every strict schema in the request. The
+ *      nullable spelling put this at 17 — one over — which is a 400 on every
+ *      single request, and nothing short of a live API key would have shown it.
+ *   2. The docs call union types "especially expensive" because the grammar
+ *      compilation cost is exponential in them.
+ *
+ * Omitting a field is the correct way to say "not mentioned" anyway, and
+ * `parseToolCall` already treats absent, null and empty identically, so this
+ * costs nothing in expressiveness. The optional-parameter budget (24 across
+ * the request) sits at 17 and is not near its ceiling.
  */
 export const ASSISTANT_TOOLS = [
   {
@@ -84,14 +99,14 @@ export const ASSISTANT_TOOLS = [
       type: 'object',
       additionalProperties: false,
       properties: {
-        title:       { type: 'string', description: 'Short imperative title, e.g. "File GSTR-3B for March".' },
-        description: { type: ['string', 'null'], description: 'Only if the person gave detail beyond the title.' },
-        client_id:   { type: ['string', 'null'], description: 'Id from the context list. Omit if unclear.' },
-        assignee_id: { type: ['string', 'null'], description: 'Id from the context list. Omit if unclear.' },
-        due_date:    { type: ['string', 'null'], description: 'YYYY-MM-DD. Resolve relative dates against today, given in the prompt.' },
-        priority:    { type: ['string', 'null'], enum: ['low', 'medium', 'high', 'urgent', null] },
-        is_recurring:{ type: ['boolean', 'null'], description: 'True only if they asked for something repeating.' },
-        frequency:   { type: ['string', 'null'], description: 'Only with is_recurring. e.g. monthly_20, quarterly_7, annual_31jul, weekly_mon.' },
+        title:       { type: 'string',  description: 'Short imperative title, e.g. "File GSTR-3B for March".' },
+        description: { type: 'string',  description: 'Only if the person gave detail beyond the title. Omit otherwise.' },
+        client_id:   { type: 'string',  description: 'Id from the context list. Omit if unclear.' },
+        assignee_id: { type: 'string',  description: 'Id from the context list. Omit if unclear.' },
+        due_date:    { type: 'string',  description: 'YYYY-MM-DD. Resolve relative dates against today, given in the prompt. Omit if no date was given.' },
+        priority:    { type: 'string',  enum: ['low', 'medium', 'high', 'urgent'], description: 'Omit unless they said how urgent it is.' },
+        is_recurring:{ type: 'boolean', description: 'Only set, and only to true, if they asked for something repeating.' },
+        frequency:   { type: 'string',  description: 'Required with is_recurring. e.g. monthly_20, quarterly_7, annual_31jul, weekly_mon.' },
       },
       required: ['title'],
     },
@@ -107,10 +122,10 @@ export const ASSISTANT_TOOLS = [
       additionalProperties: false,
       properties: {
         task_id:     { type: 'string', description: 'Exact id from the context list.' },
-        status:      { type: ['string', 'null'], enum: [...STATUSES, null] },
-        due_date:    { type: ['string', 'null'], description: 'YYYY-MM-DD.' },
-        assignee_id: { type: ['string', 'null'], description: 'Id from the context list.' },
-        priority:    { type: ['string', 'null'], enum: [...PRIORITIES, null] },
+        status:      { type: 'string', enum: [...STATUSES], description: 'Omit unless the status is changing.' },
+        due_date:    { type: 'string', description: 'YYYY-MM-DD. Omit unless the date is changing.' },
+        assignee_id: { type: 'string', description: 'Id from the context list. Omit unless the assignee is changing.' },
+        priority:    { type: 'string', enum: [...PRIORITIES], description: 'Omit unless the priority is changing.' },
       },
       required: ['task_id'],
     },
@@ -125,12 +140,12 @@ export const ASSISTANT_TOOLS = [
       type: 'object',
       additionalProperties: false,
       properties: {
-        status:      { type: ['string', 'null'], enum: [...STATUSES, null] },
-        client_id:   { type: ['string', 'null'] },
-        assignee_id: { type: ['string', 'null'], description: 'Use the current user id for "my"/"mine".' },
-        due_before:  { type: ['string', 'null'], description: 'YYYY-MM-DD.' },
-        due_after:   { type: ['string', 'null'], description: 'YYYY-MM-DD.' },
-        search:      { type: ['string', 'null'], description: 'Free text to match in the title.' },
+        status:      { type: 'string', enum: [...STATUSES] },
+        client_id:   { type: 'string', description: 'Id from the context list.' },
+        assignee_id: { type: 'string', description: 'Use the current user id for "my"/"mine".' },
+        due_before:  { type: 'string', description: 'YYYY-MM-DD.' },
+        due_after:   { type: 'string', description: 'YYYY-MM-DD.' },
+        search:      { type: 'string', description: 'Free text to match in the title.' },
       },
       required: [],
     },

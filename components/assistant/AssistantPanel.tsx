@@ -58,7 +58,16 @@ export function AssistantPanel({
   // The panel can be dismissed mid-request; without this, a late response
   // would set state on an unmounted component or, worse, re-open it.
   const live = useRef(true)
-  useEffect(() => () => { live.current = false }, [])
+  // Set on the way IN as well as cleared on the way out. React StrictMode runs
+  // mount -> unmount -> mount on the same instance in development, and refs
+  // survive that, so a cleanup-only version left this false for good: every
+  // response was then discarded and the panel hung on "Working out what you
+  // mean…" forever. Production never double-invokes, so this was invisible
+  // except where it would be seen first — in dev.
+  useEffect(() => {
+    live.current = true
+    return () => { live.current = false }
+  }, [])
 
   // Callbacks are held in refs, not in dependency arrays, and this is not
   // tidiness — it is the difference between one paid API call and one per

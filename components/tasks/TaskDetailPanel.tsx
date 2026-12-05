@@ -281,7 +281,15 @@ export function TaskDetailPanel({ task, members, clients, currentUserId, userRol
   /** Declared before the flush-on-unmount effect so React runs this cleanup
    *  first: a flush after unmount must still send, but must not setState. */
   const mountedRef = useRef(true)
-  useEffect(() => () => { mountedRef.current = false }, [])
+  // Set on mount as well as cleared on unmount: StrictMode's mount ->
+  // unmount -> mount keeps refs, so clearing only on the way out left this
+  // false permanently in development and the Saving/Saved ✓ indicator never
+  // appeared again. The saves themselves still landed, which is exactly what
+  // makes it the kind of thing that ships.
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
 
   /** Resolve sentinel frequency values to the actual stored string */
   function resolveFrequency(freq: string): string {

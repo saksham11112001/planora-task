@@ -27,6 +27,7 @@ import { createAdminClient }     from '@/lib/supabase/admin'
 import { getAuthUser }           from '@/lib/supabase/authUser'
 import { getApiOrgMembership }   from '@/lib/supabase/apiActiveOrg'
 import { checkRateLimit }        from '@/lib/utils/rateLimit'
+import { fetchAllRows }          from '@/lib/supabase/fetchAll'
 import { ASSISTANT_TOOLS, parseToolCall, describeAction, toRequest, isReadOnly } from '@/lib/assistant/actions'
 import { selectContext, renderContext } from '@/lib/assistant/context'
 
@@ -145,13 +146,32 @@ export async function POST(request: NextRequest) {
     )
   }
 
+  // Paged, not `.limit(2000)`. PostgREST caps a single response at max-rows
+  // (1000 on Supabase's defaults) and truncates SILENTLY — no error, just a
+  // short array. A firm past that cap would have had clients simply missing
+  // from the assistant while visible everywhere else, and with no ORDER BY it
+  // would not even be the same ones twice. This is the repeat offender in this
+  // codebase; fetchAllRows is what the task list already uses for it.
+  //
+  // Ordered by name so the shortlist is stable, and so the rows that survive
+  // a ceiling are at least predictable.
+  const clientsPaged = fetchAllRows<{ id: string; name: string | null }>(
+    (from, to) => admin.from('clients')
+      .select('id, name')
+      .eq('org_id', mb.org_id)
+      // Not .eq('status','active'). A client is one of active / inactive /
+      // prospect, and lib/clients/deactivation.ts is explicit that a prospect
+      // is a client the firm is chasing whose tasks are real work. Only
+      // 'inactive' means stop. Matching on 'active' would have made every
+      // prospect invisible to the assistant alone.
+      .neq('status', 'inactive')
+      .order('name', { ascending: true })
+      .range(from, to),
+    { maxRows: 4000 },
+  )
+
   const [clientsRes, membersRes, tasksRes, userRes] = await Promise.all([
-    // Not .eq('status','active'). A client is one of active / inactive /
-    // prospect, and lib/clients/deactivation.ts is explicit that a prospect is
-    // a client the firm is chasing whose tasks are real work. Only 'inactive'
-    // means stop. Matching on 'active' would have made every prospect
-    // invisible to the assistant while staying visible everywhere else.
-    admin.from('clients').select('id, name').eq('org_id', mb.org_id).neq('status', 'inactive').limit(2000),
+    clientsPaged,
     admin.from('org_members').select('user_id, users(id, name)').eq('org_id', mb.org_id).eq('is_active', true).limit(200),
     taskQuery,
     admin.from('users').select('name').eq('id', user.id).maybeSingle(),

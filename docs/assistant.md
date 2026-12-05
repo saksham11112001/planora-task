@@ -69,6 +69,28 @@ carries no permissions of its own, and nothing reaches the database that the
 person did not read first. The system prompt also states that names and titles
 are data, not instructions.
 
+### Two constraints that fail silently until they don't
+
+Both were found by audit, after the code was written and before it ever ran.
+Neither has a local symptom — only a live API key or a real firm's data would
+have shown them.
+
+**No nullable union types in the tool schemas.** A strict request allows at
+most **16** parameters using a union type or type array, counted across every
+strict schema in the request. Writing optional fields the obvious way —
+`type: ['string', 'null']` — put this at **17**. One over, and every single
+request would have returned a 400. Optional fields are now plain types left
+out of `required`, which is the correct way to say "not mentioned" anyway. The
+limits are pinned in `tests/assistantActions.test.ts` because nothing else
+would catch a regression.
+
+**The client list is paged, not `.limit(2000)`.** PostgREST caps one response
+at `max-rows` (1,000 on Supabase's defaults) and truncates **silently** — no
+error, just a short array. A firm past that cap would have had clients simply
+missing from the assistant while visible everywhere else, and with no
+`ORDER BY` not even the same ones twice. This is the repeat offender in this
+codebase; it now uses `fetchAllRows`, as the task list already does.
+
 ### Why reads run immediately and writes always ask
 
 Asking "what's due this week" and then having to confirm that you meant it
@@ -162,5 +184,5 @@ a route mapping to `toRequest`, and tests for each.
 | `app/api/assistant/interpret/route.ts` | Auth, org scoping, rate limit, the Claude call. Proposes only — never writes. |
 | `components/assistant/AssistantPanel.tsx` | The propose → confirm → do flow. |
 | `components/search/SearchModal.tsx` | The one row that opens it. |
-| `tests/assistantActions.test.ts` | 35 tests |
+| `tests/assistantActions.test.ts` | 43 tests, including the schema-limit guards |
 | `tests/assistantContext.test.ts` | 22 tests |

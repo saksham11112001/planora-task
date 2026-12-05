@@ -10,7 +10,7 @@
  */
 import { test, describe } from 'node:test'
 import assert from 'node:assert/strict'
-import { parseToolCall, describeAction, toRequest, isReadOnly, applyResidualFilter, type KnownIds } from '../lib/assistant/actions.ts'
+import { parseToolCall, describeAction, toRequest, isReadOnly, applyResidualFilter, ASSISTANT_TOOLS, type KnownIds } from '../lib/assistant/actions.ts'
 
 const known: KnownIds = {
   clients: new Set(['client-1', 'client-2']),
@@ -266,5 +266,87 @@ describe('applyResidualFilter — the part the server cannot do', () => {
 
   test('tolerates a missing title', () => {
     assert.deepEqual(applyResidualFilter([{ title: null, due_date: null }], { search: 'x' }), [])
+  })
+})
+
+/**
+ * The schema limits are not style preferences — breaking one is a 400 on every
+ * request, with no local symptom whatsoever. A live API key is the only other
+ * way to find out, so they are pinned here.
+ *
+ * Limits, per the structured-outputs documentation, counted across every strict
+ * schema in one request: 20 strict tools, 24 optional parameters, and 16
+ * parameters using a union type or type array.
+ */
+describe('ASSISTANT_TOOLS — the limits that fail silently until they 400', () => {
+  const schemas = ASSISTANT_TOOLS.map((t) => t.input_schema as any)
+
+  test('every tool is strict and closed, which is what the guarantee requires', () => {
+    for (const t of ASSISTANT_TOOLS) {
+      assert.equal(t.strict, true, `${t.name} must be strict`)
+      assert.equal((t.input_schema as any).additionalProperties, false, `${t.name} must be closed`)
+    }
+  })
+
+  test('at most 20 strict tools', () => {
+    assert.ok(ASSISTANT_TOOLS.length <= 20, `${ASSISTANT_TOOLS.length} strict tools`)
+  })
+
+  test('at most 24 optional parameters across the request', () => {
+    const optional = schemas.reduce((n, sc) => {
+      const required = new Set(sc.required ?? [])
+      return n + Object.keys(sc.properties).filter((k) => !required.has(k)).length
+    }, 0)
+    assert.ok(optional <= 24, `${optional} optional parameters, limit 24`)
+  })
+
+  // This is the one that was actually over. The nullable spelling
+  // (`type: ['string','null']`) put it at 17 against a limit of 16.
+  test('no parameter uses a union type — the budget is 16 and nullable spelling blew it', () => {
+    const unions: string[] = []
+    for (const sc of schemas) {
+      for (const [name, def] of Object.entries<any>(sc.properties)) {
+        if (Array.isArray(def.type) || def.anyOf) unions.push(name)
+      }
+    }
+    assert.deepEqual(unions, [], `union-typed parameters: ${unions.join(', ')}`)
+  })
+
+  test('no enum carries null, which a plain optional expresses better', () => {
+    for (const sc of schemas) {
+      for (const [name, def] of Object.entries<any>(sc.properties)) {
+        if (def.enum) assert.ok(!def.enum.includes(null), `${name} enum contains null`)
+      }
+    }
+  })
+
+  // Enum values are compared case-insensitively, so two that differ only in
+  // capitalisation are ambiguous rather than distinct.
+  test('no enum has values differing only in capitalisation', () => {
+    for (const sc of schemas) {
+      for (const [name, def] of Object.entries<any>(sc.properties)) {
+        if (!def.enum) continue
+        const lowered = def.enum.map((v: unknown) => String(v).toLowerCase())
+        assert.equal(new Set(lowered).size, def.enum.length, `${name} has case-colliding enum values`)
+      }
+    }
+  })
+
+  test('every required field is a property that actually exists', () => {
+    for (const sc of schemas) {
+      for (const r of sc.required ?? []) {
+        assert.ok(r in sc.properties, `required "${r}" is not a declared property`)
+      }
+    }
+  })
+
+  // Validation is keyed off the tool name, so a tool the parser does not
+  // implement would reach the model and come back as a dead end.
+  test('every declared tool is one parseToolCall implements', () => {
+    for (const t of ASSISTANT_TOOLS) {
+      const r = parseToolCall(t.name, {}, known)
+      const unimplemented = !r.ok && /do not know how to do/.test(r.error)
+      assert.equal(unimplemented, false, `${t.name} is declared but not implemented`)
+    }
   })
 })
