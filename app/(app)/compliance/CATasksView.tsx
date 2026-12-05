@@ -5,6 +5,7 @@ import { Search, RefreshCw, Trash2, SortAsc, MessageCircle } from 'lucide-react'
 import { TaskDetailPanel } from '@/components/tasks/TaskDetailPanel'
 import { fmtDate, isOverdue, localDayStr } from '@/lib/utils/format'
 import { toast } from '@/store/appStore'
+import { saveTask, removeTask, saveManyTasks } from '@/lib/tasks/mutate'
 import { MultiPillSelect } from '@/components/filters/MultiPillSelect'
 
 /* ── Types ─────────────────────────────────────────────────────── */
@@ -185,26 +186,24 @@ export function CATasksView({ userRole, currentUserId, members, clients }: Props
     const prevSelTask = selTask
     setTasks(p => p.map(t => t.id === taskId ? { ...t, status: newStatus } : t))
     if (selTask?.id === taskId) setSelTask(p => p ? { ...p, status: newStatus } : null)
-    const res = await fetch(`/api/tasks/${taskId}`, {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status: newStatus, completed_at: newStatus === 'completed' ? new Date().toISOString() : null }),
+    const res = await saveTask(taskId, {
+      status: newStatus,
+      completed_at: newStatus === 'completed' ? new Date().toISOString() : null,
+    }, {
+      rollback: () => {
+        setTasks(prevTasks)
+        if (prevSelTask?.id === taskId) setSelTask(prevSelTask)
+      },
     })
-    if (!res.ok) {
-      const d = await res.json().catch(() => ({}))
-      setTasks(prevTasks)
-      if (prevSelTask?.id === taskId) setSelTask(prevSelTask)
-      toast.error(d.error ?? 'Update failed')
-    }
-    else startT(() => router.refresh())
+    if (res.ok) startT(() => router.refresh())
   }
 
   async function handleDelete(id: string) {
     if (!confirm('Delete this CA compliance task?')) return
     const snap = [...tasks]
     setTasks(p => p.filter(t => t.id !== id))
-    const res = await fetch(`/api/tasks/${id}`, { method: 'DELETE' })
-    if (!res.ok) { setTasks(snap); toast.error('Failed to delete') }
-    else { toast.success('Deleted'); startT(() => router.refresh()) }
+    const res = await removeTask(id, { rollback: () => setTasks(snap) })
+    if (res.ok) { toast.success('Deleted'); startT(() => router.refresh()) }
   }
 
   async function patchField(taskId: string, field: string, value: unknown) {
@@ -216,23 +215,31 @@ export function CATasksView({ userRole, currentUserId, members, clients }: Props
     }
     setTasks(p => p.map(t => t.id === taskId ? { ...t, ...updates } : t))
     if (selTask?.id === taskId) setSelTask(p => p ? { ...p, ...updates } : null)
-    const res = await fetch(`/api/tasks/${taskId}`, {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ [field]: value || null }),
+    await saveTask(taskId, { [field]: value || null }, {
+      rollback: () => setTasks(snap),
     })
-    if (!res.ok) {
-      setTasks(snap)
-      toast.error('Could not update task')
-    }
   }
 
   async function bulkDelete() {
     const ids = [...checked]
     if (!ids.length || !confirm(`Delete ${ids.length} task${ids.length !== 1 ? 's' : ''}?`)) return
     setChecked(new Set())
+    const snapshot = tasks.filter(t => ids.includes(t.id))
     setTasks(p => p.filter(t => !ids.includes(t.id)))
-    await Promise.all(ids.map(id => fetch(`/api/tasks/${id}`, { method: 'DELETE' })))
-    toast.success(`${ids.length} task${ids.length !== 1 ? 's' : ''} deleted`)
+    // Every answer used to be discarded, so this reported "N deleted" even
+    // when the server had refused all of them — compliance tasks spawned from
+    // an assignment are deliberately not user-deletable.
+    const results  = await Promise.all(ids.map(id => removeTask(id, { silent: true })))
+    const failedIds = ids.filter((_, i) => !results[i].ok)
+    const deleted   = ids.length - failedIds.length
+    if (deleted > 0) toast.success(`${deleted} task${deleted !== 1 ? 's' : ''} deleted`)
+    if (failedIds.length > 0) {
+      setTasks(p => [...p, ...snapshot.filter(t => failedIds.includes(t.id))])
+      const reason = results.find(r => !r.ok)?.error
+      toast.error(reason
+        ? `${failedIds.length} could not be deleted. ${reason}`
+        : `${failedIds.length} could not be deleted`)
+    }
     startT(() => router.refresh())
   }
 
@@ -247,15 +254,19 @@ export function CATasksView({ userRole, currentUserId, members, clients }: Props
       ? { ...t, assignee_id: bulkAssignId, assignee: { id: bulkAssignId, name: assignee.name } }
       : t
     ))
-    const results = await Promise.allSettled(
-      ids.map(id => fetch(`/api/tasks/${id}`, {
-        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ assignee_id: bulkAssignId }),
+    // allSettled only ever counted REJECTED promises, and a fetch that comes
+    // back 403 is fulfilled, not rejected. Every refusal was therefore counted
+    // as a success: the toast said "5 tasks assigned" when none had been.
+    const snapshot = tasks
+    const bulk = await saveManyTasks(ids, { assignee_id: bulkAssignId })
+    if (bulk.failedIds.length > 0) {
+      setTasks(p => p.map(t => {
+        if (!bulk.failedIds.includes(t.id)) return t
+        return snapshot.find(o => o.id === t.id) ?? t
       }))
-    )
-    const failed = results.filter(r => r.status === 'rejected').length
-    if (failed > 0) toast.error(`${failed} task${failed !== 1 ? 's' : ''} could not be assigned`)
-    else toast.success(`${ids.length} task${ids.length !== 1 ? 's' : ''} assigned to ${assignee.name}`)
+    } else {
+      toast.success(`${ids.length} task${ids.length !== 1 ? 's' : ''} assigned to ${assignee.name}`)
+    }
     setChecked(new Set())
     setBulkAssignId('')
     setBulkAssigning(false)

@@ -8,6 +8,7 @@ import { InlineRecurringTask, FREQ_LABEL } from '@/components/tasks/InlineRecurr
 import { inferGranularFrequency, nextOccurrence, shiftDays } from '@/lib/utils/recurringSchedule'
 import { fmtDate } from '@/lib/utils/format'
 import { toast, useFilterStore } from '@/store/appStore'
+import { saveTask, removeTask } from '@/lib/tasks/mutate'
 import { UniversalFilterBar } from '@/components/filters/UniversalFilterBar'
 import { PriorityBadge, Avatar } from '@/components/ui/Badge'
 
@@ -244,6 +245,8 @@ export function RecurringView({
       }
     }
 
+    const subSnap = subtaskMap[taskId]
+
     setSubtaskMap((prev) => ({
       ...prev,
       [taskId]: (prev[taskId] ?? []).map((s: any) =>
@@ -251,13 +254,15 @@ export function RecurringView({
       ),
     }))
 
-    await fetch(`/api/tasks/${subId}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        status: newStatus,
-        completed_at: newStatus === 'completed' ? new Date().toISOString() : null,
-      }),
+    // Fired and forgotten before: a subtask the server refused stayed ticked
+    // on screen until a refetch quietly un-ticked it.
+    let completedAt: string | null = null
+    if (newStatus === 'completed') completedAt = new Date().toISOString()
+
+    await saveTask(subId, { status: newStatus, completed_at: completedAt }, {
+      rollback: () => {
+        if (subSnap) setSubtaskMap((prev) => ({ ...prev, [taskId]: subSnap }))
+      },
     })
 
     await refreshSubs(taskId)
@@ -312,15 +317,11 @@ export function RecurringView({
     const snapshot = localTasks.map((t) => ({ ...t }))
     setLocalTasks((prev) => prev.filter((t) => t.id !== id))
 
-    const res = await fetch(`/api/tasks/${id}`, { method: 'DELETE' })
+    const res = await removeTask(id, { rollback: () => setLocalTasks(snapshot) })
 
     if (res.ok) {
       toast.success('Deleted')
       startT(() => router.refresh())
-    } else {
-      setLocalTasks(snapshot)
-      const d = await res.json().catch(() => ({}))
-      toast.error(d.error ?? 'Failed')
     }
   }
 
@@ -353,10 +354,25 @@ export function RecurringView({
     if (!confirm(`Delete ${ids.length} recurring task${ids.length !== 1 ? 's' : ''}? Future instances will stop being created.`)) return
     setChecked(new Set())
     setLocalTasks(prev => prev.filter(t => !ids.includes(t.id)))
-    const results = await Promise.all(ids.map(id => fetch(`/api/tasks/${id}`, { method: 'DELETE' })))
-    const failed = results.filter(r => !r.ok).length
-    if (ids.length - failed > 0) toast.success(`${ids.length - failed} task${ids.length - failed !== 1 ? 's' : ''} deleted`)
-    if (failed > 0) { toast.error(`${failed} could not be deleted`); startT(() => router.refresh()) }
+    // removeTask cannot throw, so one dead request no longer takes the batch
+    // down and leaves every row optimistically removed from the list.
+    const results = await Promise.all(ids.map(id => removeTask(id, { silent: true })))
+    const failed  = results.filter(r => !r.ok).length
+    const deleted = ids.length - failed
+    if (deleted > 0) {
+      let plural = 's'
+      if (deleted === 1) plural = ''
+      toast.success(`${deleted} task${plural} deleted`)
+    }
+    if (failed > 0) {
+      // Say WHY: a recurring template the server refuses to delete is a
+      // different problem from one that simply did not reach the server.
+      const reason = results.find(r => !r.ok)?.error
+      let message = `${failed} could not be deleted`
+      if (reason) message = `${failed} could not be deleted. ${reason}`
+      toast.error(message)
+      startT(() => router.refresh())
+    }
   }
 
   async function bulkChangeFrequency(granularFreq: string) {

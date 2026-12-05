@@ -11,6 +11,7 @@ import { CATasksView } from './CATasksView'
 import { CADSCTrackerView } from './CADSCTrackerView'
 import { TaskDetailPanel } from '@/components/tasks/TaskDetailPanel'
 import { toast } from '@/store/appStore'
+import { saveTask } from '@/lib/tasks/mutate'
 import type { Task } from '@/types'
 
 interface Props { userRole: string; currentUserId: string }
@@ -228,35 +229,53 @@ function CAKanbanView({ userRole, currentUserId }: { userRole: string; currentUs
   async function toggleTaskBoard(clientId: string, taskId: string, newCol: 'active' | 'paused') {
     const task = (clientTasks[clientId] ?? []).find(t => t.id === taskId)
     if (!task) return
-    const newBoard = { ...(allBoards[clientId] ?? {}), [taskId]: newCol }
-    setAllBoards(p => ({ ...p, [clientId]: newBoard }))
-    try { localStorage.setItem(`ca_board_${clientId}`, JSON.stringify(newBoard)) } catch {}
+    const prevBoard = allBoards[clientId] ?? {}
+    const newBoard  = { ...prevBoard, [taskId]: newCol }
+    const writeBoard = (board: Record<string, 'active' | 'paused'>) => {
+      setAllBoards(p => ({ ...p, [clientId]: board }))
+      try { localStorage.setItem(`ca_board_${clientId}`, JSON.stringify(board)) } catch {}
+    }
+    writeBoard(newBoard)
     const isPausing = newCol === 'paused'
+    // Everything below used to sit inside `try { … } catch {}`. An empty catch
+    // meant a pause that failed outright still looked paused — and because the
+    // column is mirrored into localStorage, the app kept telling the user that
+    // after a reload too.
+    const undo = () => writeBoard(prevBoard)
     try {
-      await fetch(`/api/ca/assignments/${task.id}`, {
+      const assignmentRes = await fetch(`/api/ca/assignments/${task.id}`, {
         method: 'PATCH', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ is_active: !isPausing }),
       })
+      if (!assignmentRes.ok) {
+        undo()
+        const d = await assignmentRes.json().catch(() => ({}))
+        toast.error(d.error ?? `Could not ${isPausing ? 'pause' : 'resume'} this compliance task`)
+        return
+      }
       if (task._taskId && task.is_recurring) {
         if (isPausing) {
           const originalDate = task.next_occurrence_date ?? task.due_date ?? null
           pausedDatesRef.current[task.id] = originalDate
-          await fetch(`/api/tasks/${task._taskId}`, {
-            method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ next_occurrence_date: null, custom_fields: { _paused_next_date: originalDate } }),
-          })
+          const r = await saveTask(task._taskId, {
+            next_occurrence_date: null, custom_fields: { _paused_next_date: originalDate },
+          }, { rollback: undo })
+          if (!r.ok) return
           setClientTasks(p => ({ ...p, [clientId]: (p[clientId]??[]).map(t => t.id === taskId ? { ...t, next_occurrence_date: null } : t) }))
         } else {
           const restoreDate = pausedDatesRef.current[task.id] ?? task.custom_fields?._paused_next_date ?? null
           delete pausedDatesRef.current[task.id]
-          await fetch(`/api/tasks/${task._taskId}`, {
-            method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ next_occurrence_date: restoreDate, custom_fields: { _paused_next_date: null } }),
-          })
+          const r = await saveTask(task._taskId, {
+            next_occurrence_date: restoreDate, custom_fields: { _paused_next_date: null },
+          }, { rollback: undo })
+          if (!r.ok) return
           setClientTasks(p => ({ ...p, [clientId]: (p[clientId]??[]).map(t => t.id === taskId ? { ...t, next_occurrence_date: restoreDate } : t) }))
         }
       }
-    } catch {}
+    } catch {
+      undo()
+      toast.error('Could not reach the server. Nothing was changed.')
+    }
   }
 
   function KanbanCard({ task, clientId }: { task: KanbanTask; clientId: string }) {

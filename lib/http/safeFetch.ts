@@ -39,7 +39,16 @@ export type FailureKind =
 
 export type SafeResult<T> =
   | { ok: true;  data: T }
-  | { ok: false; kind: FailureKind; error: string; status?: number }
+  | {
+      ok: false; kind: FailureKind; error: string; status?: number
+      /**
+       * The API's own `code` when it sent one, e.g. ATTACHMENT_REQUIRED.
+       * Some callers need to branch on the reason rather than only show the
+       * message — the compliance subtask flow offers a "not available" option
+       * instead of an error when a document is what is missing.
+       */
+      code?: string
+    }
 
 /**
  * Wording aimed at the vendor, not the developer.
@@ -96,11 +105,16 @@ export async function safeFetchJson<T = unknown>(
       parsed && typeof parsed === 'object' && typeof (parsed as { error?: unknown }).error === 'string'
         ? (parsed as { error: string }).error
         : null
+    const serverCode =
+      parsed && typeof parsed === 'object' && typeof (parsed as { code?: unknown }).code === 'string'
+        ? (parsed as { code: string }).code
+        : undefined
     return {
       ok: false,
       kind: parseFailed || serverMsg === null ? 'bad_response' : 'server',
       error: serverMsg ?? BAD_RESPONSE_MESSAGE,
       status: res.status,
+      ...(serverCode ? { code: serverCode } : {}),
     }
   }
 

@@ -96,6 +96,23 @@ describe('saveTask', () => {
     assert.equal(n.messages[0], 'Blocked by: GST filing. Complete those tasks first.')
   })
 
+  test("carries the server's code, so a caller can branch on the reason", async () => {
+    // The compliance subtask flow offers a "not available (nil)" option when a
+    // missing document is what blocked completion, instead of an error toast.
+    // That needs the reason, not just the sentence.
+    const r = await saveTask('t1', { status: 'completed' }, {
+      silent: true,
+      fetchImpl: stubFetch(422, {
+        error: 'Upload the required document before marking this compliance subtask complete',
+        code: 'ATTACHMENT_REQUIRED',
+      }) as never,
+      notifyError: () => {},
+    })
+    assert.equal(r.ok, false)
+    assert.equal(r.code, 'ATTACHMENT_REQUIRED')
+    assert.equal(r.status, 422)
+  })
+
   test('an HTML error page does not become a blank message', async () => {
     const n = collector()
     const r = await saveTask('t1', { title: 'x' }, {

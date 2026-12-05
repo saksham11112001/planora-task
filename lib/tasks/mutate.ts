@@ -62,6 +62,9 @@ export interface SaveTaskResult<T = Record<string, unknown>> {
   /** The updated row as the server sees it, including its own implicit writes. */
   data?: T
   error?: string
+  /** The API's own `code`, for callers that must branch on the reason. */
+  code?: string
+  status?: number
   /** Fields the server would not write. Empty on a clean save. */
   refused: string[]
 }
@@ -90,7 +93,7 @@ export async function saveTask<T = Record<string, unknown>>(
     opts.rollback?.()
     const message = res.error || opts.fallback || 'Could not save that change.'
     if (!opts.silent) notify(message)
-    return { ok: false, error: message, refused: [] }
+    return { ok: false, error: message, code: res.code, status: res.status, refused: [] }
   }
 
   const refused = Array.isArray(res.data?.refused) ? res.data.refused : []

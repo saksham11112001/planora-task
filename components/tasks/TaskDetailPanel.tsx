@@ -9,7 +9,7 @@ import { X, ThumbsUp, ThumbsDown, Flag, Calendar, User, Briefcase, Send, Clock, 
 import { FREQ_LABEL, FrequencyPickerButton } from '@/components/tasks/InlineRecurringTask'
 import { nextOccurrence, inferGranularFrequency, shiftDays } from '@/lib/utils/recurringSchedule'
 import { cn }             from '@/lib/utils/cn'
-import { saveTask }       from '@/lib/tasks/mutate'
+import { saveTask, saveManyTasks } from '@/lib/tasks/mutate'
 import { PRIORITY_CONFIG, STATUS_CONFIG } from '@/types'
 import type { Task }      from '@/types'
 import { toast }          from '@/store/appStore'
@@ -399,22 +399,17 @@ export function TaskDetailPanel({ task, members, clients, currentUserId, userRol
     }
     setConverting(true)
     try {
-      const res = await fetch(`/api/tasks/${task.id}`, {
-        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          is_recurring: true,
-          frequency: freq.trim().toLowerCase(),
-          next_occurrence_date: task.due_date ?? new Date().toISOString().split('T')[0],
-        }),
+      const res = await saveTask(task.id, {
+        is_recurring: true,
+        frequency: freq.trim().toLowerCase(),
+        next_occurrence_date: task.due_date ?? new Date().toISOString().split('T')[0],
       })
       if (res.ok) {
         toast.success('Task converted to recurring ✓')
         onUpdated?.()
         onClose()
-      } else {
-        const d = await res.json().catch(() => ({}))
-        toast.error(d.error ?? 'Conversion failed')
       }
+      // saveTask has already reported the reason on failure.
     } finally { setConverting(false) }
   }
 
@@ -440,20 +435,18 @@ export function TaskDetailPanel({ task, members, clients, currentUserId, userRol
     if (!task || !selectedProjectId || converting) return
     setConverting(true)
     try {
-      const patchRes = await fetch(`/api/tasks/${task.id}`, {
-        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ project_id: selectedProjectId }),
-      })
+      // project_id was in none of the server's permitted-field lists, so this
+      // request had its only field stripped and came back "Nothing to update"
+      // every single time. Fixed in lib/tasks/editableFields.ts.
+      const patchRes = await saveTask(task.id, { project_id: selectedProjectId })
       if (patchRes.ok) {
         const proj = availableProjects.find(p => p.id === selectedProjectId)
         toast.success(`Added to "${proj?.name}" ✓`)
         setShowProjectPicker(false)
         onUpdated?.()
         onClose()
-      } else {
-        const err = await patchRes.json().catch(() => ({}))
-        toast.error(err.error ?? 'Failed to move task')
       }
+      // saveTask has already reported the reason on failure.
     } finally { setConverting(false) }
   }
 
@@ -633,19 +626,17 @@ export function TaskDetailPanel({ task, members, clients, currentUserId, userRol
 
     // Optimistic update first
     setSubtasks(p => p.map(s => s.id === sub.id ? { ...s, status: ns } : s))
-    const res = await fetch(`/api/tasks/${sub.id}`, { method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status: ns, completed_at: ns === 'completed' ? new Date().toISOString() : null }) })
+    // silent, because a missing document is not an error to shout about — it
+    // offers the "not available (nil)" strip instead.
+    const res = await saveTask(sub.id, {
+      status: ns, completed_at: ns === 'completed' ? new Date().toISOString() : null,
+    }, {
+      silent: true,
+      rollback: () => setSubtasks(p => p.map(s => s.id === sub.id ? { ...s, status: sub.status } : s)),
+    })
     if (!res.ok) {
-      // Revert on failure
-      setSubtasks(p => p.map(s => s.id === sub.id ? { ...s, status: sub.status } : s))
-      const d = await res.json().catch(() => ({}))
-      // If the API says attachment is required, show the nil strip instead of an error toast
-      if ((d as any).code === 'ATTACHMENT_REQUIRED') {
-        setNilSubtaskId(sub.id)
-      } else {
-        toast.error((d as any).error ?? 'Could not update subtask')
-      }
+      if (res.code === 'ATTACHMENT_REQUIRED') setNilSubtaskId(sub.id)
+      else toast.error(res.error ?? 'Could not update subtask')
     }
   }
 
@@ -658,18 +649,12 @@ export function TaskDetailPanel({ task, members, clients, currentUserId, userRol
     })
     setNilSubtaskId(null)
     setSubtasks(p => p.map(s => s.id === sub.id ? { ...s, status: 'completed' } : s))
-    const res = await fetch(`/api/tasks/${sub.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status: 'completed', completed_at: new Date().toISOString() }),
+    const res = await saveTask(sub.id, {
+      status: 'completed', completed_at: new Date().toISOString(),
+    }, {
+      rollback: () => setSubtasks(p => p.map(s => s.id === sub.id ? { ...s, status: sub.status } : s)),
     })
-    if (!res.ok) {
-      setSubtasks(p => p.map(s => s.id === sub.id ? { ...s, status: sub.status } : s))
-      const d = await res.json().catch(() => ({}))
-      toast.error((d as any).error ?? 'Could not update subtask')
-    } else {
-      toast.success('Subtask marked as not available')
-    }
+    if (res.ok) toast.success('Subtask marked as not available')
   }
 
   async function searchBlockingTasks(q: string) {
@@ -693,18 +678,15 @@ export function TaskDetailPanel({ task, members, clients, currentUserId, userRol
     // Optimistically add dependency
     setBlockingTasks(p => [...p.filter(t => t.id !== blockingTaskId), { id: blockingTaskId, title: knownTitle }])
     onUpdated?.({ custom_fields: { ...(task as any).custom_fields, _blocked_by: newBlockedBy } })
-    const res = await fetch(`/api/tasks/${task.id}`, {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ custom_fields: { _blocked_by: newBlockedBy } }),
+    const res = await saveTask(task.id, { custom_fields: { _blocked_by: newBlockedBy } }, {
+      // The server's own reason replaces "Failed to add dependency", which
+      // threw away the only part that said what to do next.
+      rollback: () => {
+        setBlockingTasks(p => p.filter(t => t.id !== blockingTaskId))
+        onUpdated?.({ custom_fields: { ...(task as any).custom_fields, _blocked_by: current } })
+      },
     })
-    if (res.ok) {
-      toast.success('Blocking task added')
-    } else {
-      // Rollback
-      setBlockingTasks(p => p.filter(t => t.id !== blockingTaskId))
-      onUpdated?.({ custom_fields: { ...(task as any).custom_fields, _blocked_by: current } })
-      toast.error('Failed to add dependency')
-    }
+    if (res.ok) toast.success('Blocking task added')
   }
 
   async function removeBlockedBy(blockingTaskId: string) {
@@ -714,18 +696,13 @@ export function TaskDetailPanel({ task, members, clients, currentUserId, userRol
     // Optimistically remove dependency
     setBlockingTasks(p => p.filter(t => t.id !== blockingTaskId))
     onUpdated?.({ custom_fields: { ...(task as any).custom_fields, _blocked_by: newBlockedBy } })
-    const res = await fetch(`/api/tasks/${task.id}`, {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ custom_fields: { _blocked_by: newBlockedBy } }),
+    const res = await saveTask(task.id, { custom_fields: { _blocked_by: newBlockedBy } }, {
+      rollback: () => {
+        setBlockingTasks(p => [...p, ...blockingTasks.filter(t => t.id === blockingTaskId)])
+        onUpdated?.({ custom_fields: { ...(task as any).custom_fields, _blocked_by: prevBlockedBy } })
+      },
     })
-    if (res.ok) {
-      toast.success('Dependency removed')
-    } else {
-      // Rollback
-      setBlockingTasks(p => [...p, ...blockingTasks.filter(t => t.id === blockingTaskId)])
-      onUpdated?.({ custom_fields: { ...(task as any).custom_fields, _blocked_by: prevBlockedBy } })
-      toast.error('Failed to remove dependency')
-    }
+    if (res.ok) toast.success('Dependency removed')
   }
 
   /* ── "Blocks" reverse side: this task blocks other tasks ──────── */
@@ -755,16 +732,10 @@ export function TaskDetailPanel({ task, members, clients, currentUserId, userRol
     }
     // Optimistically add to UI before waiting for PATCH response
     setBlocksTasks(p => [...p, { id: targetTaskId, title: td.data.title, status: td.data.status }])
-    const res = await fetch(`/api/tasks/${targetTaskId}`, {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ custom_fields: { _blocked_by: [...currentBlockedBy, task.id] } }),
-    })
-    if (res.ok) {
-      toast.success(`"${td.data.title}" is now blocked by this task`)
-    } else {
-      setBlocksTasks(p => p.filter(t => t.id !== targetTaskId))  // rollback
-      toast.error('Failed to add block link')
-    }
+    const res = await saveTask(targetTaskId, {
+      custom_fields: { _blocked_by: [...currentBlockedBy, task.id] },
+    }, { rollback: () => setBlocksTasks(p => p.filter(t => t.id !== targetTaskId)) })
+    if (res.ok) toast.success(`"${td.data.title}" is now blocked by this task`)
   }
 
   // Remove "this task blocks task X" = remove this task's id from task X's _blocked_by
@@ -780,16 +751,10 @@ export function TaskDetailPanel({ task, members, clients, currentUserId, userRol
       toast.error('Task not found'); return
     }
     const newBlockedBy = (td.data.custom_fields?._blocked_by ?? []).filter((id: string) => id !== task.id)
-    const res = await fetch(`/api/tasks/${targetTaskId}`, {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ custom_fields: { _blocked_by: newBlockedBy } }),
+    const res = await saveTask(targetTaskId, { custom_fields: { _blocked_by: newBlockedBy } }, {
+      rollback: () => { if (snapshot) setBlocksTasks(p => [...p, snapshot]) },
     })
-    if (res.ok) {
-      toast.success('Block link removed')
-    } else {
-      if (snapshot) setBlocksTasks(p => [...p, snapshot])  // rollback
-      toast.error('Failed to remove block link')
-    }
+    if (res.ok) toast.success('Block link removed')
   }
 
   async function loadAttachments(taskId: string) {
@@ -1664,11 +1629,15 @@ export function TaskDetailPanel({ task, members, clients, currentUserId, userRol
                       if (prev && newId !== prev) {
                         const matching = subtasks.filter(s => s.assignee_id === prev)
                         if (matching.length > 0) {
+                          const subSnap = subtasks
                           setSubtasks(p => p.map(s => s.assignee_id === prev ? { ...s, assignee_id: newId } : s))
-                          matching.forEach(s => fetch(`/api/tasks/${s.id}`, {
-                            method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ assignee_id: newId }),
-                          }))
+                          // forEach over promises: nothing awaited these, so a
+                          // refusal left the subtasks showing the new assignee
+                          // while the database kept the old one, and a dropped
+                          // connection produced an unhandled rejection.
+                          void saveManyTasks(matching.map(s => s.id), { assignee_id: newId }, {
+                            rollback: () => setSubtasks(subSnap),
+                          })
                         }
                       }
                       patch({ assignee_id: newId }, () => setAssigneeId(prev))
