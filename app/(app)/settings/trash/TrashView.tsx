@@ -3,6 +3,7 @@ import { useState, useEffect } from 'react'
 import { Trash2, RotateCcw, Clock, AlertTriangle, Lock, Zap } from 'lucide-react'
 import Link from 'next/link'
 import { toast } from '@/store/appStore'
+import { mutateJson } from '@/lib/http/mutate'
 
 interface DeletedTask {
   id: string; title: string; status: string; priority: string
@@ -33,17 +34,18 @@ export function TrashView({ canManage, isPaid, planTier }: Props) {
   async function restore(taskId: string) {
     if (!isPaid) return
     setRestoring(taskId)
-    const res = await fetch('/api/trash', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ task_id: taskId }),
-    })
+    // A dropped connection used to skip setRestoring(null) below, so the row
+    // stayed disabled with no error -- on the one screen whose whole job is
+    // getting work back.
+    const res = await mutateJson('/api/trash', {
+      method: 'POST', body: { task_id: taskId },
+    }, { silent: true })
     if (res.ok) {
       setTasks(p => p.filter(t => t.id !== taskId))
       setSelected(p => { const n = new Set(p); n.delete(taskId); return n })
       toast.success('Task restored ✓')
     } else {
-      const d = await res.json()
-      toast.error(d.error ?? 'Failed to restore')
+      toast.error(res.error ?? 'Could not restore that task')
     }
     setRestoring(null)
   }
@@ -54,10 +56,10 @@ export function TrashView({ canManage, isPaid, planTier }: Props) {
     const ids = Array.from(selected)
     let ok = 0, fail = 0
     for (const id of ids) {
-      const res = await fetch('/api/trash', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ task_id: id }),
-      })
+      // Reported once at the end, so each item is silent here.
+      const res = await mutateJson('/api/trash', {
+        method: 'POST', body: { task_id: id },
+      }, { silent: true })
       if (res.ok) { ok++; setTasks(p => p.filter(t => t.id !== id)) }
       else fail++
     }

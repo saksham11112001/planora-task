@@ -6,6 +6,7 @@ import {
 } from 'lucide-react'
 import { toast, confirmAction} from '@/store/appStore'
 import { useEscapeToClose } from '@/lib/hooks/useEscapeToClose'
+import { mutateJson } from '@/lib/http/mutate'
 
 /* ─── Types ────────────────────────────────────────────────────── */
 interface CouponRedemptionCount {
@@ -157,12 +158,12 @@ export function CouponsView({ initialCoupons }: Props) {
   /* ── Delete ── */
   async function deleteCoupon(id: string) {
     setDeleting(id)
-    const res = await fetch(`/api/admin/coupons/${id}`, { method: 'DELETE' })
+    // mutateJson never throws, so setDeleting(null) below always runs. The
+    // raw fetch it replaces left the button spinning for ever on a blip.
+    const res = await mutateJson(`/api/admin/coupons/${id}`, { method: 'DELETE' })
     if (res.ok) {
       setCoupons(cs => cs.filter(c => c.id !== id))
       toast.success('Coupon deleted')
-    } else {
-      toast.error('Failed to delete coupon')
     }
     setDeleting(null)
   }

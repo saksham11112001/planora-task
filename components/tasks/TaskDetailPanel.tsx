@@ -16,6 +16,7 @@ import { toast, confirmAction}          from '@/store/appStore'
 import { MentionTextarea, CommentText } from '@/components/tasks/MentionTextarea'
 import { isOverdue }      from '@/lib/utils/format'
 import { Avatar }         from '@/components/ui/Badge'
+import { mutateJson } from '@/lib/http/mutate'
 
 interface Props {
   task:           Task | null
@@ -517,11 +518,16 @@ export function TaskDetailPanel({ task, members, clients, currentUserId, userRol
     // All other tasks: submit for approval (optimistic → in_review)
     const prevStatus = status
     setStatus('in_review')
-    const res = await fetch(`/api/tasks/${task.id}/approve`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ decision: 'submit' }),
-    })
-    const d = await res.json().catch(() => ({}))
+    // callApproveAPI below already guards its own fetch; this path did not.
+    // A dropped connection skipped the rollback and setCompleting(false), so
+    // the panel claimed "In review" for work nobody had been told about, with
+    // the button stuck mid-submit.
+    const res = await mutateJson<{ auto_completed?: boolean }>(
+      `/api/tasks/${task.id}/approve`,
+      { method: 'POST', body: { decision: 'submit' } },
+      { rollback: () => setStatus(prevStatus), silent: true },
+    )
+    const d = res.data ?? {}
     if (res.ok) {
       if (d.auto_completed) {
         setStatus('completed')
@@ -532,8 +538,8 @@ export function TaskDetailPanel({ task, members, clients, currentUserId, userRol
         onUpdated?.({ status: 'in_review', approval_status: 'pending' })
       }
     } else {
-      setStatus(prevStatus)   // rollback
-      toast.error(d.error ?? 'Could not submit — please try again')
+      // Already rolled back by the helper, above.
+      toast.error(res.error ?? 'Could not submit — please try again')
     }
     setCompleting(false)
   }
@@ -610,18 +616,21 @@ export function TaskDetailPanel({ task, members, clients, currentUserId, userRol
   async function addSubtask() {
     if (!newSubtitle.trim() || !task) return
     setAddingSub(true)
-    const r = await fetch('/api/tasks', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+    // This failed in complete silence: there was no else branch, so a refused
+    // write just didn't add the subtask and said nothing. The unguarded
+    // r.json() also meant a 502 stuck the button on "Adding...". The helper
+    // reports the server's own reason and cannot throw.
+    const r = await mutateJson<{ data?: any }>('/api/tasks', {
+      method: 'POST',
+      body: {
         title: newSubtitle.trim(), parent_task_id: task.id,
         project_id: task.project_id ?? null,
         assignee_id: newSubAssigneeId || task.assignee_id || null,
         due_date: newSubDueDate || null,
-      }),
+      },
     })
-    const d = await r.json()
-    if (r.ok) {
-      setSubtasks(p => [...p, d.data])
+    if (r.ok && r.data?.data) {
+      setSubtasks(p => [...p, r.data!.data])
       setNewSubtitle('')
       setNewSubAssigneeId('')
       setNewSubDueDate('')

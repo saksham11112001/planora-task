@@ -6,6 +6,7 @@ import { Avatar, RoleBadge } from '@/components/ui/Badge'
 import { toast, confirmAction}      from '@/store/appStore'
 import { UserPermissionsPanel } from './UserPermissionsPanel'
 import type { RolePermissions } from '@/lib/hooks/useOrgSettings'
+import { mutateJson } from '@/lib/http/mutate'
 
 interface Member {
   id: string
@@ -173,11 +174,19 @@ export function MembersView({
       destructive: true,
     }))) return
     setRotating(true)
-    const res = await fetch('/api/org/rotate-join-code', { method: 'POST' })
-    const data = await res.json()
+    // Both the fetch and the unguarded res.json() could throw here, each
+    // leaving the button stuck mid-rotate with nothing said.
+    const res = await mutateJson<{ join_code?: string }>(
+      '/api/org/rotate-join-code', { method: 'POST' })
     setRotating(false)
-    if (res.ok) { setJoinCode(data.join_code); toast.success('Join code rotated') }
-    else toast.error(data.error ?? 'Failed to rotate code')
+    if (res.ok && res.data?.join_code) {
+      setJoinCode(res.data.join_code)
+      toast.success('Join code rotated')
+    } else if (res.ok) {
+      // Succeeded without giving back the new code: say so rather than
+      // leaving the old one on screen looking current.
+      toast.success('Join code rotated — reload to see the new code')
+    }
   }
 
   return (

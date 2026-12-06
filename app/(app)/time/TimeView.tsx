@@ -4,6 +4,7 @@ import { useRouter }  from 'next/navigation'
 import { Clock, Plus, DollarSign, Trash2, Pencil } from 'lucide-react'
 import { fmtDate, fmtHours, localDayStr } from '@/lib/utils/format'
 import { toast, confirmAction}             from '@/store/appStore'
+import { mutateJson } from '@/lib/http/mutate'
 
 interface Log {
   id: string; hours: number; is_billable: boolean; logged_date: string
@@ -128,10 +129,12 @@ export function TimeView({ logs, projects, tasks, clients, members, currentUserI
       destructive: true,
     }))) return
     setDeleting(id)
-    const res = await fetch('/api/time-logs/' + id, { method: 'DELETE' })
+    // Through the helper so a dropped connection cannot leave the row's
+    // delete button disabled for good, and so the reason is the server's
+    // rather than the word "Failed".
+    const res = await mutateJson('/api/time-logs/' + id, { method: 'DELETE' })
     setDeleting(null)
     if (res.ok) { toast.success('Deleted'); startT(() => router.refresh()) }
-    else        { const d = await res.json(); toast.error(d.error ?? 'Failed') }
   }
 
   // ── RENDER ────────────────────────────────────────────────────────
