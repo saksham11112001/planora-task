@@ -1,7 +1,7 @@
 'use client'
 import { useState, useEffect, useCallback } from 'react'
 import { Plus, X, DollarSign, Receipt, ChevronDown, Trash2, Edit3, Eye, Check, Send, AlertCircle, Search, Filter, Building2, Star } from 'lucide-react'
-import { toast } from '@/store/appStore'
+import { toast, confirmAction} from '@/store/appStore'
 import type { Invoice, InvoiceStatus } from '@/types'
 import { INVOICE_STATUS_CONFIG as STATUS_CFG } from '@/types'
 import { useEscapeToClose } from '@/lib/hooks/useEscapeToClose'
@@ -948,7 +948,12 @@ function CompanyCodesModal({ codes, onClose, onChanged }: {
   }
 
   async function deleteCode(c: CompanyCode) {
-    if (!confirm(`Delete "${c.label}"?`)) return
+    if (!(await confirmAction({
+      title: `Delete ${c.label}?`,
+      body: 'Invoices already issued under this company code are not affected.',
+      confirmLabel: 'Delete code',
+      destructive: true,
+    }))) return
     const res = await fetch(`/api/invoices/company-codes/${c.id}`, { method: 'DELETE' })
     if (!res.ok) { toast.error('Failed to delete'); return }
     const updated = list.filter(x => x.id !== c.id)

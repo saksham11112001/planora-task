@@ -10,7 +10,7 @@ import { CompletionAttachModal }  from '@/components/tasks/CompletionAttachModal
 import { fmtDate, isOverdue, todayStr } from '@/lib/utils/format'
 import { PRIORITY_CONFIG } from '@/types'
 import type { Task, TaskStatus } from '@/types'
-import { toast, useFilterStore } from '@/store/appStore'
+import { toast, useFilterStore, confirmAction} from '@/store/appStore'
 import { saveTask, removeTask, saveManyTasks } from '@/lib/tasks/mutate'
 import { UniversalFilterBar } from '@/components/filters/UniversalFilterBar'
 import { usePersistedState, viewPrefKey } from '@/lib/hooks/usePersistedState'
@@ -578,7 +578,15 @@ export function MyTasksView({
   async function bulkDelete() {
     const ids = [...checked]
     if (!ids.length) return
-    if (!confirm(`Delete ${ids.length} task(s)? They will be moved to Trash.`)) return
+    const plural = ids.length === 1 ? '' : 's'
+    if (!(await confirmAction({
+      title: `Delete ${ids.length} task${plural}?`,
+      body: 'They move to Trash and are deleted for good after 30 days.',
+      // The button says what it does and to how many. "OK" is the wrong word
+      // for this, and it is the word people click without reading.
+      confirmLabel: `Delete ${ids.length} task${plural}`,
+      destructive: true,
+    }))) return
     setChecked(new Set())
     // Snapshot for restoring failed deletes
     const snapshot = tasks.filter(t => ids.includes(t.id))
@@ -663,7 +671,12 @@ export function MyTasksView({
   }
 
   async function deleteTask(taskId: string) {
-    if (!confirm('Delete this task? It will move to Trash.')) return
+    if (!(await confirmAction({
+      title: 'Delete this task?',
+      body: 'It moves to Trash and is deleted for good after 30 days.',
+      confirmLabel: 'Delete task',
+      destructive: true,
+    }))) return
     setTasks(prev => prev.filter(t => t.id !== taskId))
     setAssignedByMeList(prev => prev.filter(t => t.id !== taskId))
     const res = await removeTask(taskId)

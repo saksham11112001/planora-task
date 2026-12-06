@@ -12,7 +12,7 @@ import { cn }             from '@/lib/utils/cn'
 import { saveTask, saveManyTasks } from '@/lib/tasks/mutate'
 import { PRIORITY_CONFIG, STATUS_CONFIG } from '@/types'
 import type { Task }      from '@/types'
-import { toast }          from '@/store/appStore'
+import { toast, confirmAction}          from '@/store/appStore'
 import { MentionTextarea, CommentText } from '@/components/tasks/MentionTextarea'
 import { isOverdue }      from '@/lib/utils/format'
 import { Avatar }         from '@/components/ui/Badge'
@@ -865,7 +865,13 @@ export function TaskDetailPanel({ task, members, clients, currentUserId, userRol
   }
 
   async function deleteAttachment(attId: string, storagePath: string) {
-    if (!task || !confirm('Delete this attachment?')) return
+    if (!task) return
+    if (!(await confirmAction({
+      title: 'Delete this attachment?',
+      body: 'The file is removed from this task and cannot be recovered here.',
+      confirmLabel: 'Delete attachment',
+      destructive: true,
+    }))) return
     // Checked: unverified, a refused delete still removed the row from view
     // and said "Deleted", so a document that was still attached looked gone.
     let ok = false

@@ -3,7 +3,7 @@ import { useState, useEffect, useRef }  from 'react'
 import { useRouter } from 'next/navigation'
 import Link          from 'next/link'
 import { ArrowLeft } from 'lucide-react'
-import { toast }     from '@/store/appStore'
+import { toast, confirmAction}     from '@/store/appStore'
 
 const COLORS   = ['#0d9488','#7c3aed','#dc2626','#ca8a04','#0891b2','#16a34a','#db2777','#ea580c','#64748b']
 const STATUSES = ['active','on_hold','completed','cancelled']
@@ -67,7 +67,11 @@ export function ProjectEditForm({ project, clients, members }: { project: any; c
   }
 
   async function handleDelete() {
-    if (!confirm(`Archive "${project.name}"? Tasks will remain.`)) return
+    if (!(await confirmAction({
+      title: `Archive ${project.name}?`,
+      body: 'Its tasks remain exactly as they are. Archiving only takes the project out of your active list.',
+      confirmLabel: 'Archive project',
+    }))) return
     const res = await fetch(`/api/projects/${project.id}`, { method: 'DELETE' })
     if (res.ok) { toast.success('Project archived'); router.push('/projects') }
     else { const d = await res.json(); toast.error(d.error ?? 'Failed') }

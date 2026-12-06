@@ -2,7 +2,7 @@
 import { useState, useMemo } from 'react'
 import { Plus, X, Pencil, Trash2, Users2, Building2, Check, ChevronRight, Search } from 'lucide-react'
 import { mutateJson, mutateMany, batchFailureMessage } from '@/lib/http/mutate'
-import { toast } from '@/store/appStore'
+import { toast, confirmAction} from '@/store/appStore'
 import { useEscapeToClose } from '@/lib/hooks/useEscapeToClose'
 
 type Group = { id: string; name: string; color: string; notes: string | null }
@@ -116,7 +116,12 @@ export function ClientGroupsSection({ initialGroups, allClients, canManage }: Pr
 
   // ── delete group ──────────────────────────────────────────────────────
   async function deleteGroup(g: Group) {
-    if (!confirm(`Delete group "${g.name}"? All clients in it will become ungrouped.`)) return
+    if (!(await confirmAction({
+      title: `Delete the group ${g.name}?`,
+      body: 'The clients in it are kept — they simply become ungrouped.',
+      confirmLabel: 'Delete group',
+      destructive: true,
+    }))) return
     const res = await fetch(`/api/client-groups/${g.id}`, { method: 'DELETE' })
     if (!res.ok) { const d = await res.json(); toast.error(d.error ?? 'Failed'); return }
     setGroups(prev => prev.filter(x => x.id !== g.id))

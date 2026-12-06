@@ -13,6 +13,7 @@ import * as XLSX from 'xlsx'
 import { MSME_PACKS } from '@/lib/msme/packs'
 import { createClient } from '@/lib/supabase/client'
 import { RecordOfflineModal } from './RecordOfflineModal'
+import { confirmAction } from '@/store/appStore'
 
 const ACCENT = '#0d9488'
 
@@ -730,7 +731,13 @@ export function MsmeView({ userRole, orgName }: Props) {
 
   // ── Bulk delete ──────────────────────────────────────────────────────────
   async function handleBulkDelete() {
-    if (!confirm(`Remove ${checkedIds.size} vendor${checkedIds.size > 1 ? 's' : ''}? Vendors who have already been emailed will still count toward your slot usage.`)) return
+    const plural = checkedIds.size === 1 ? '' : 's'
+    if (!(await confirmAction({
+      title: `Remove ${checkedIds.size} vendor${plural}?`,
+      body: 'Any that have already been emailed still count toward your slot usage.',
+      confirmLabel: `Remove ${checkedIds.size} vendor${plural}`,
+      destructive: true,
+    }))) return
     const ids = Array.from(checkedIds)
     let deleted = 0, failed = 0
     for (const id of ids) {
@@ -764,7 +771,12 @@ export function MsmeView({ userRole, orgName }: Props) {
 
   // ── Delete ─────────────────────────────────────────────────────────────────
   async function handleDelete(vendorId: string) {
-    if (!confirm('Remove this vendor? This cannot be undone.')) return
+    if (!(await confirmAction({
+      title: 'Remove this vendor?',
+      body: 'This cannot be undone.',
+      confirmLabel: 'Remove vendor',
+      destructive: true,
+    }))) return
     setDeletingId(vendorId)
     const res = await fetch(`/api/msme/vendors/${vendorId}`, { method: 'DELETE' })
     setDeletingId(null)

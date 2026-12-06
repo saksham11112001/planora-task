@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { normaliseConfirm, flattenForNative, type ConfirmInput, type NormalisedConfirm } from '../lib/ui/confirmRequest.ts'
 
 interface User    { id: string; name: string; email: string; avatar_url: string | null }
 interface Org     {
@@ -50,6 +51,87 @@ export const toast = {
   success: (message: string) => useToastStore.getState().push({ type: 'success', message }),
   error:   (message: string) => useToastStore.getState().push({ type: 'error',   message }),
   info:    (message: string) => useToastStore.getState().push({ type: 'info',     message }),
+}
+
+/* Confirmation store
+ *
+ * Mirrors the toast store above deliberately: same shape, same import, so
+ * calling confirmAction() feels like calling toast.error().
+ *
+ * The important property is that it CANNOT HANG. confirmAction returns a
+ * promise resolved by the dialog, so if no dialog were mounted the promise
+ * would never settle and the button would simply do nothing for ever — a far
+ * worse outcome than the native dialog it replaces. The host registers itself
+ * here, and with no host registered the call falls straight back to
+ * window.confirm. Every route group therefore keeps working whether or not it
+ * mounts the host.
+ */
+export interface PendingConfirm extends NormalisedConfirm {
+  id: string
+  resolve: (answer: boolean) => void
+}
+
+interface ConfirmState {
+  pending: PendingConfirm | null
+  hosts:   number
+  request: (p: PendingConfirm) => void
+  answer:  (id: string, value: boolean) => void
+  registerHost:   () => void
+  unregisterHost: () => void
+}
+
+export const useConfirmStore = create<ConfirmState>((set, get) => ({
+  pending: null,
+  hosts:   0,
+  request: (p) => set({ pending: p }),
+  answer: (id, value) => {
+    const cur = get().pending
+    // Ignore an answer for a dialog that is no longer the open one, so a
+    // late click cannot resolve whatever replaced it.
+    if (!cur || cur.id !== id) return
+    set({ pending: null })
+    cur.resolve(value)
+  },
+  registerHost:   () => set(s => ({ hosts: s.hosts + 1 })),
+  unregisterHost: () => set(s => ({ hosts: Math.max(0, s.hosts - 1) })),
+}))
+
+/**
+ * Ask before doing something irreversible. Drop-in for `confirm()`:
+ *
+ *     if (!(await confirmAction('Delete this task?'))) return
+ *
+ *     if (!(await confirmAction({
+ *       title: 'Delete 12 tasks?',
+ *       body: 'They move to Trash, where they can be restored for 30 days.',
+ *       confirmLabel: 'Delete 12 tasks',
+ *       destructive: true,
+ *     }))) return
+ */
+export function confirmAction(input: ConfirmInput): Promise<boolean> {
+  const shaped = normaliseConfirm(input)
+  const state  = useConfirmStore.getState()
+
+  // No host: use the browser's own dialog rather than return an answer nobody
+  // gave. Server-side there is no window either, and refusing is the only
+  // safe default for something destructive.
+  if (state.hosts === 0) {
+    if (typeof window === 'undefined') return Promise.resolve(false)
+    return Promise.resolve(window.confirm(flattenForNative(shaped)))
+  }
+
+  // One at a time. A second question stacked on the first cannot be answered
+  // honestly, so it is declined rather than silently queued behind a dialog
+  // the user has already forgotten about.
+  if (state.pending) return Promise.resolve(false)
+
+  return new Promise<boolean>((resolve) => {
+    useConfirmStore.getState().request({
+      ...shaped,
+      id: Math.random().toString(36).slice(2),
+      resolve,
+    })
+  })
 }
 
 /* Universal Filter store */

@@ -8,7 +8,7 @@ import { TaskDetailPanel } from '@/components/tasks/TaskDetailPanel'
 import { PriorityBadge, Avatar }   from '@/components/ui/Badge'
 import { MultiPillSelect } from '@/components/filters/MultiPillSelect'
 import { cn }              from '@/lib/utils/cn'
-import { toast }           from '@/store/appStore'
+import { toast, confirmAction}           from '@/store/appStore'
 import { saveTask, removeTask, saveManyTasks } from '@/lib/tasks/mutate'
 import { fmtDate, isOverdue, todayStr, fmtHours } from '@/lib/utils/format'
 import { STATUS_CONFIG, PRIORITY_CONFIG }  from '@/types'
@@ -416,7 +416,12 @@ export function ProjectView({ project, tasks: initialTasks, members, clients, de
   }
 
   async function deleteTask(taskId: string) {
-    if (!confirm('Delete this task? It will move to Trash.')) return
+    if (!(await confirmAction({
+      title: 'Delete this task?',
+      body: 'It moves to Trash and is deleted for good after 30 days.',
+      confirmLabel: 'Delete task',
+      destructive: true,
+    }))) return
     const snap = tasks.map(t => t)
     setTasks(prev => prev.filter(t => t.id !== taskId))
     setSelectedTask(prev => prev?.id === taskId ? null : prev)
@@ -470,7 +475,11 @@ export function ProjectView({ project, tasks: initialTasks, members, clients, de
   }
 
   async function handleClone() {
-    if (!confirm(`Clone "${project.name}"? A copy with all tasks will be created.`)) return
+    if (!(await confirmAction({
+      title: `Clone ${project.name}?`,
+      body: 'A new project is created with a copy of every task in this one.',
+      confirmLabel: 'Create copy',
+    }))) return
     setCloning(true)
     try {
       const res = await fetch(`/api/projects/${project.id}/clone`, { method: 'POST' })

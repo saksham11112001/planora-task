@@ -4,6 +4,7 @@ import { usePathname }    from 'next/navigation'
 import { Sidebar }        from '@/components/layout/Sidebar'
 import { Header }         from '@/components/layout/Header'
 import { ToastContainer } from '@/components/ui/Toast'
+import { ConfirmDialogHost } from '@/components/ui/ConfirmDialog'
 import { RouteLoader }   from '@/components/ui/RouteLoader'
 import { AppLoader }     from '@/components/ui/AppLoader'
 import { SearchModal }    from '@/components/search/SearchModal'
@@ -137,6 +138,7 @@ export function AppShell({ user, org, role, workspaceId, allOrgs, children }: Pr
       </div>
 
       <ToastContainer/>
+      <ConfirmDialogHost/>
       <SearchModal/>
       <Suspense fallback={null}>
         <RouteLoader/>

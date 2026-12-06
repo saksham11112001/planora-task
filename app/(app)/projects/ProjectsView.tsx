@@ -4,7 +4,7 @@ import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { Plus, FolderOpen, Clock, Trash2, Search, LayoutGrid, List, Copy, ChevronDown, ChevronRight } from 'lucide-react'
 import { fmtDate } from '@/lib/utils/format'
-import { toast } from '@/store/appStore'
+import { toast, confirmAction} from '@/store/appStore'
 
 interface Project {
   id: string; name: string; color: string; status: string
@@ -56,7 +56,11 @@ export function ProjectsView({ projects: initialProjects, counts, clients, canMa
   ].filter(g => g.items.length > 0)
 
   async function deleteProject(id: string, name: string) {
-    if (!confirm(`Archive project "${name}"? All tasks will be preserved.`)) return
+    if (!(await confirmAction({
+      title: `Archive the project ${name}?`,
+      body: 'Every task in it is preserved. Archiving only takes the project out of your active list.',
+      confirmLabel: 'Archive project',
+    }))) return
     // Optimistically remove from list
     const snapshot = localProjects.find(p => p.id === id)
     setLocalProjects(p => p.filter(proj => proj.id !== id))

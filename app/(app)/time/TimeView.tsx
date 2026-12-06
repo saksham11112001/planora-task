@@ -3,7 +3,7 @@ import { useState, useTransition } from 'react'
 import { useRouter }  from 'next/navigation'
 import { Clock, Plus, DollarSign, Trash2, Pencil } from 'lucide-react'
 import { fmtDate, fmtHours, localDayStr } from '@/lib/utils/format'
-import { toast }             from '@/store/appStore'
+import { toast, confirmAction}             from '@/store/appStore'
 
 interface Log {
   id: string; hours: number; is_billable: boolean; logged_date: string
@@ -121,7 +121,12 @@ export function TimeView({ logs, projects, tasks, clients, members, currentUserI
   }
 
   async function handleDelete(id: string) {
-    if (!confirm('Delete this time entry?')) return
+    if (!(await confirmAction({
+      title: 'Delete this time entry?',
+      body: 'The logged hours are removed and cannot be recovered.',
+      confirmLabel: 'Delete entry',
+      destructive: true,
+    }))) return
     setDeleting(id)
     const res = await fetch('/api/time-logs/' + id, { method: 'DELETE' })
     setDeleting(null)

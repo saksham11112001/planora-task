@@ -1,6 +1,7 @@
 'use client'
 import { useState } from 'react'
 import { Link2, Copy, RefreshCw, Trash2, Check, ExternalLink } from 'lucide-react'
+import { confirmAction } from '@/store/appStore'
 
 interface TokenMeta {
   id: string
@@ -42,7 +43,12 @@ export function ClientPortalSection({ clientId, initialToken }: Props) {
   }
 
   async function revoke() {
-    if (!confirm('Revoke this portal link? The client will no longer be able to access their portal with the current URL.')) return
+    if (!(await confirmAction({
+      title: 'Revoke this portal link?',
+      body: 'The client will no longer be able to open their portal with the current URL. You can issue a new link afterwards.',
+      confirmLabel: 'Revoke link',
+      destructive: true,
+    }))) return
     setLoading(true)
     setError(null)
     try {

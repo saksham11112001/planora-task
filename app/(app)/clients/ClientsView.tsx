@@ -3,7 +3,7 @@ import { useState, useMemo, useRef, useEffect } from 'react'
 import { useRouter }         from 'next/navigation'
 import Link                  from 'next/link'
 import { Plus, Users2, Pencil, Trash2, Search, X, Building2, Mail, Tag } from 'lucide-react'
-import { toast }             from '@/store/appStore'
+import { toast, confirmAction}             from '@/store/appStore'
 import { ClientGroupsSection } from './ClientGroupsSection'
 
 type Client = {
@@ -56,7 +56,12 @@ export function ClientsView({ initialClients, initialGroups, canManage }: Props)
   async function handleDelete(id: string, name: string, e: React.MouseEvent) {
     e.preventDefault()
     e.stopPropagation()
-    if (!confirm(`Delete "${name}"? This cannot be undone.`)) return
+    if (!(await confirmAction({
+      title: `Delete ${name}?`,
+      body: 'This cannot be undone. Their tasks and invoices are kept, but the client disappears from your lists — to keep them on file instead, mark them inactive.',
+      confirmLabel: 'Delete client',
+      destructive: true,
+    }))) return
     setDeleting(prev => new Set(prev).add(id))
     const res = await fetch(`/api/clients/${id}`, { method: 'DELETE' })
     if (res.ok) {

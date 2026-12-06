@@ -141,7 +141,7 @@ export function QuickAddClientModal({ onClose, onCreated }: Props) {
         <div style={{ display:'flex',flexDirection:'column',gap:10 }}>
           <div>
             <label style={{ fontSize:11,fontWeight:600,color:'var(--text-secondary)',display:'block',marginBottom:4,textTransform:'uppercase',letterSpacing:'0.05em' }}>Name *</label>
-            <input value={name} onChange={e=>setName(e.target.value)} onKeyDown={e=>e.key==='Enter'&&save()}
+            <input autoFocus value={name} onChange={e=>setName(e.target.value)} onKeyDown={e=>e.key==='Enter'&&save()}
               placeholder="e.g. Acme Corp"
               style={{ width:'100%',padding:'9px 12px',borderRadius:8,border:'1.5px solid var(--border)',outline:'none',fontSize:13,background:'var(--surface)',color:'var(--text-primary)',fontFamily:'inherit' }}
               onFocus={e=>e.target.style.borderColor='var(--brand)'}

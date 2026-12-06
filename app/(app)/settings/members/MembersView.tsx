@@ -3,7 +3,7 @@ import { useState, useTransition } from 'react'
 import { useRouter }  from 'next/navigation'
 import { UserPlus, X, Copy, Check, RefreshCw, Share2, Gift, SlidersHorizontal, Ticket, ArrowRight, Loader2 } from 'lucide-react'
 import { Avatar, RoleBadge } from '@/components/ui/Badge'
-import { toast }      from '@/store/appStore'
+import { toast, confirmAction}      from '@/store/appStore'
 import { UserPermissionsPanel } from './UserPermissionsPanel'
 import type { RolePermissions } from '@/lib/hooks/useOrgSettings'
 
@@ -109,7 +109,12 @@ export function MembersView({
   }
 
   async function removeMember(memberId: string) {
-    if (!confirm('Remove this member?')) return
+    if (!(await confirmAction({
+      title: 'Remove this member?',
+      body: 'They lose access immediately. Work assigned to them stays where it is.',
+      confirmLabel: 'Remove member',
+      destructive: true,
+    }))) return
     const res = await fetch(`/api/team`, {
       method: 'PATCH', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ member_id: memberId, is_active: false }),
@@ -161,7 +166,12 @@ export function MembersView({
   }
 
   async function rotateJoinCode() {
-    if (!confirm('Rotate the join code? The old code will stop working immediately.')) return
+    if (!(await confirmAction({
+      title: 'Rotate the join code?',
+      body: 'The old code stops working immediately. Anyone still holding it will need the new one.',
+      confirmLabel: 'Rotate code',
+      destructive: true,
+    }))) return
     setRotating(true)
     const res = await fetch('/api/org/rotate-join-code', { method: 'POST' })
     const data = await res.json()

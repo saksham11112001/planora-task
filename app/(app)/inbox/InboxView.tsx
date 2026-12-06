@@ -6,7 +6,7 @@ import { CheckCheck, Clock, SortAsc, Trash2, Copy } from 'lucide-react'
 import { InlineOneTimeTask } from '@/components/tasks/InlineOneTimeTask'
 import { CompletionAttachModal } from '@/components/tasks/CompletionAttachModal'
 import { TaskDetailPanel } from '@/components/tasks/TaskDetailPanel'
-import { toast, useFilterStore } from '@/store/appStore'
+import { toast, useFilterStore, confirmAction} from '@/store/appStore'
 import { saveTask, removeTask } from '@/lib/tasks/mutate'
 import { UniversalFilterBar } from '@/components/filters/UniversalFilterBar'
 import { fmtDate, isOverdue, todayStr } from '@/lib/utils/format'
@@ -213,7 +213,12 @@ export function InboxView({ tasks, members, clients, currentUserId, userRole, ca
   }
 
   async function deleteTask(taskId: string) {
-    if (!confirm('Delete this task?')) return
+    if (!(await confirmAction({
+      title: 'Delete this task?',
+      body: 'It moves to Trash and is deleted for good after 30 days.',
+      confirmLabel: 'Delete task',
+      destructive: true,
+    }))) return
     setLocalTasks(prev => prev.filter(t => t.id!==taskId))
     const res = await removeTask(taskId)
     if (res.ok) toast.success('Moved to Trash')
@@ -257,7 +262,13 @@ export function InboxView({ tasks, members, clients, currentUserId, userRole, ca
   async function bulkDelete() {
     const ids = [...checked]
     if (!ids.length) return
-    if (!confirm(`Delete ${ids.length} task(s)? They will be moved to Trash.`)) return
+    const plural = ids.length === 1 ? '' : 's'
+    if (!(await confirmAction({
+      title: `Delete ${ids.length} task${plural}?`,
+      body: 'They move to Trash and are deleted for good after 30 days.',
+      confirmLabel: `Delete ${ids.length} task${plural}`,
+      destructive: true,
+    }))) return
     setChecked(new Set())
     setLocalTasks(prev => prev.filter(t => !ids.includes(t.id)))
     // removeTask cannot throw, so one dead request no longer takes the batch

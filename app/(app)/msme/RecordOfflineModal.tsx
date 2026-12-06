@@ -146,6 +146,7 @@ export function RecordOfflineModal({ vendor, periodEnd, periodLabel, onClose, on
           <>
             <Field label="Udyam Registration Number" required>
               <input
+                autoFocus
                 value={udyam}
                 onChange={e => setUdyam(e.target.value)}
                 placeholder="UDYAM-MH-15-0012345"
