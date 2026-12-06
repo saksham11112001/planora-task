@@ -11,6 +11,7 @@
 import { test, describe } from 'node:test'
 import assert from 'node:assert/strict'
 import { parseToolCall, describeAction, toRequest, isReadOnly, applyResidualFilter, ASSISTANT_TOOLS, type KnownIds } from '../lib/assistant/actions.ts'
+import { toOpenAITools } from '../lib/assistant/openaiSchema.ts'
 
 const known: KnownIds = {
   clients: new Set(['client-1', 'client-2']),
@@ -270,15 +271,23 @@ describe('applyResidualFilter — the part the server cannot do', () => {
 })
 
 /**
- * The schema limits are not style preferences — breaking one is a 400 on every
- * request, with no local symptom whatsoever. A live API key is the only other
- * way to find out, so they are pinned here.
+ * Two different meanings of the word "required", and what happens if they are
+ * confused.
  *
- * Limits, per the structured-outputs documentation, counted across every strict
- * schema in one request: 20 strict tools, 24 optional parameters, and 16
- * parameters using a union type or type array.
+ * The catalogue says what the PRODUCT requires: a task needs a title, an
+ * update needs a task id, everything else is optional. OpenAI's strict mode
+ * requires something else entirely -- every property listed in `required`,
+ * `additionalProperties: false`, and optional fields expressed as values that
+ * may be null. Break any of those and it is a 400 on every single request,
+ * with no local symptom at all: the types check, the build is clean, and only
+ * a live API key would tell you.
+ *
+ * So the catalogue is pinned in the product's terms and the adapter's output
+ * is pinned in the vendor's, and the two are tested apart on purpose. That
+ * separation is the thing being protected here -- it is what made it possible
+ * to move providers without touching parseToolCall.
  */
-describe('ASSISTANT_TOOLS — the limits that fail silently until they 400', () => {
+describe('ASSISTANT_TOOLS — the catalogue stays in the product\'s terms', () => {
   const schemas = ASSISTANT_TOOLS.map((t) => t.input_schema as any)
 
   test('every tool is strict and closed, which is what the guarantee requires', () => {
@@ -288,34 +297,34 @@ describe('ASSISTANT_TOOLS — the limits that fail silently until they 400', () 
     }
   })
 
-  test('at most 20 strict tools', () => {
-    assert.ok(ASSISTANT_TOOLS.length <= 20, `${ASSISTANT_TOOLS.length} strict tools`)
+  // `required` here means genuinely mandatory. If this ever listed every
+  // property, the catalogue would have absorbed the vendor's dialect and
+  // parseToolCall's own contract ("a task needs a title") would no longer be
+  // readable from it.
+  test('only the genuinely mandatory fields are required', () => {
+    const byName = Object.fromEntries(ASSISTANT_TOOLS.map((t) => [t.name, t.input_schema as any]))
+    assert.deepEqual([...(byName.create_task.required ?? [])], ['title'])
+    assert.deepEqual([...(byName.update_task.required ?? [])], ['task_id'])
+    assert.deepEqual([...(byName.find_tasks.required ?? [])], [])
   })
 
-  test('at most 24 optional parameters across the request', () => {
-    const optional = schemas.reduce((n, sc) => {
-      const required = new Set(sc.required ?? [])
-      return n + Object.keys(sc.properties).filter((k) => !required.has(k)).length
-    }, 0)
-    assert.ok(optional <= 24, `${optional} optional parameters, limit 24`)
-  })
-
-  // This is the one that was actually over. The nullable spelling
-  // (`type: ['string','null']`) put it at 17 against a limit of 16.
-  test('no parameter uses a union type — the budget is 16 and nullable spelling blew it', () => {
-    const unions: string[] = []
+  test('every required field is a property that actually exists', () => {
     for (const sc of schemas) {
-      for (const [name, def] of Object.entries<any>(sc.properties)) {
-        if (Array.isArray(def.type) || def.anyOf) unions.push(name)
+      for (const r of sc.required ?? []) {
+        assert.ok(r in sc.properties, `required "${r}" is not a declared property`)
       }
     }
-    assert.deepEqual(unions, [], `union-typed parameters: ${unions.join(', ')}`)
   })
 
-  test('no enum carries null, which a plain optional expresses better', () => {
+  // Null belongs in the adapted schema, not here. Keeping the catalogue free
+  // of it is what lets the same three tools be described to a provider that
+  // forbids nullable unions and one that mandates them.
+  test('the catalogue itself carries no nulls and no union types', () => {
     for (const sc of schemas) {
       for (const [name, def] of Object.entries<any>(sc.properties)) {
-        if (def.enum) assert.ok(!def.enum.includes(null), `${name} enum contains null`)
+        assert.equal(Array.isArray(def.type), false, `${name} should be a plain type in the catalogue`)
+        assert.equal(def.anyOf, undefined, `${name} should not use anyOf in the catalogue`)
+        if (def.enum) assert.ok(!def.enum.includes(null), `${name} enum should not carry null in the catalogue`)
       }
     }
   })
@@ -332,10 +341,15 @@ describe('ASSISTANT_TOOLS — the limits that fail silently until they 400', () 
     }
   })
 
-  test('every required field is a property that actually exists', () => {
+  // Under strict mode the model cannot leave a field out, so a description
+  // telling it to "omit" one asks for something impossible -- and a model that
+  // cannot do as it is told tends to invent a value instead, which is the
+  // single thing this feature must never do.
+  test('no description tells the model to omit a field it cannot omit', () => {
     for (const sc of schemas) {
-      for (const r of sc.required ?? []) {
-        assert.ok(r in sc.properties, `required "${r}" is not a declared property`)
+      for (const [name, def] of Object.entries<any>(sc.properties)) {
+        const d = String(def.description ?? '')
+        assert.ok(!/\bomit\b/i.test(d), `${name} description says "omit", which strict mode makes impossible`)
       }
     }
   })
@@ -348,5 +362,133 @@ describe('ASSISTANT_TOOLS — the limits that fail silently until they 400', () 
       const unimplemented = !r.ok && /do not know how to do/.test(r.error)
       assert.equal(unimplemented, false, `${t.name} is declared but not implemented`)
     }
+  })
+})
+
+describe('toOpenAITools — the vendor\'s rules, which are the opposite', () => {
+  const tools = toOpenAITools(ASSISTANT_TOOLS)
+
+  test('the flat shape, not the Chat Completions nested one', () => {
+    for (const t of tools) {
+      assert.equal(t.type, 'function')
+      assert.equal(typeof t.name, 'string')
+      assert.equal(typeof t.description, 'string')
+      assert.equal(t.strict, true)
+      assert.equal((t as any).function, undefined, 'Responses takes a flat tool, not { function: {...} }')
+      assert.equal(t.parameters.type, 'object')
+      assert.equal(t.parameters.additionalProperties, false)
+    }
+  })
+
+  test('one adapted tool per catalogue tool, names carried across', () => {
+    assert.deepEqual(tools.map((t) => t.name), ASSISTANT_TOOLS.map((t) => t.name))
+  })
+
+  // The rule that the Anthropic shape broke, inverted.
+  test('EVERY property is required — this is the 400 if it is wrong', () => {
+    for (const t of tools) {
+      assert.deepEqual(
+        [...t.parameters.required].sort(),
+        Object.keys(t.parameters.properties).sort(),
+        `${t.name} must list every property in required`,
+      )
+    }
+  })
+
+  test('a mandatory field stays non-nullable, so the schema still demands it', () => {
+    const create = tools.find((t) => t.name === 'create_task')!
+    assert.equal(create.parameters.properties.title.type, 'string')
+    const update = tools.find((t) => t.name === 'update_task')!
+    assert.equal(update.parameters.properties.task_id.type, 'string')
+  })
+
+  test('an optional field becomes nullable, which is how strict mode says optional', () => {
+    const create = tools.find((t) => t.name === 'create_task')!
+    assert.deepEqual(create.parameters.properties.client_id.type,   ['string', 'null'])
+    assert.deepEqual(create.parameters.properties.due_date.type,    ['string', 'null'])
+    assert.deepEqual(create.parameters.properties.is_recurring.type, ['boolean', 'null'])
+  })
+
+  // The subtle one. Widening `type` is not enough on its own: `enum` restricts
+  // the value to its members, so a field nullable by type and non-null by enum
+  // permits nothing at all -- and a field the model cannot leave unset is a
+  // field it will fill in with a guess.
+  test('a nullable enum carries null in the enum too, or it permits nothing', () => {
+    const create = tools.find((t) => t.name === 'create_task')!
+    const priority = create.parameters.properties.priority as any
+    assert.deepEqual(priority.type, ['string', 'null'])
+    assert.ok(priority.enum.includes(null), 'nullable enum must allow null as a value')
+    assert.ok(priority.enum.includes('urgent'), 'the real values must survive')
+
+    const find = tools.find((t) => t.name === 'find_tasks')!
+    const status = find.parameters.properties.status as any
+    assert.ok(status.enum.includes(null))
+    assert.ok(status.enum.includes('completed'))
+  })
+
+  test('descriptions survive the translation', () => {
+    const create = tools.find((t) => t.name === 'create_task')!
+    assert.match(String(create.parameters.properties.title.description), /imperative title/)
+  })
+
+  test('adapting does not mutate the catalogue', () => {
+    const before = JSON.stringify(ASSISTANT_TOOLS)
+    toOpenAITools(ASSISTANT_TOOLS)
+    assert.equal(JSON.stringify(ASSISTANT_TOOLS), before)
+  })
+})
+
+/**
+ * Null is now how the model says "not mentioned", so every optional field must
+ * accept it and mean exactly that. This was already true before the adapter
+ * existed -- validDate, optionalId and optionalEnum all open with the check --
+ * but it was incidental then and it is load-bearing now.
+ */
+describe('parseToolCall — null means "not mentioned", on every optional field', () => {
+  test('create_task: a payload of explicit nulls is the same as a bare title', () => {
+    const withNulls = parseToolCall('create_task', {
+      title: 'File GSTR-3B', description: null, client_id: null, assignee_id: null,
+      due_date: null, priority: null, is_recurring: null, frequency: null,
+    }, known)
+    const bare = parseToolCall('create_task', { title: 'File GSTR-3B' }, known)
+    assert.equal(withNulls.ok, true)
+    assert.equal(bare.ok, true)
+    assert.deepEqual(withNulls, bare)
+  })
+
+  test('find_tasks: all-null is the same as an empty filter', () => {
+    const withNulls = parseToolCall('find_tasks', {
+      status: null, client_id: null, assignee_id: null,
+      due_before: null, due_after: null, search: null,
+    }, known)
+    assert.deepEqual(withNulls, parseToolCall('find_tasks', {}, known))
+  })
+
+  // The one case where "not mentioned" and "clear it" could be confused. The
+  // model has no way to say the difference, so the safe reading is the one
+  // that changes nothing.
+  test('update_task: a null due_date does not clear the date', () => {
+    const r = parseToolCall('update_task', { task_id: 'task-1', status: 'completed', due_date: null }, known)
+    assert.equal(r.ok, true)
+    assert.equal('due_date' in (r as any).action, false, 'null must not be sent as a date change')
+  })
+
+  test('update_task: nothing but nulls is refused rather than sent as an empty PATCH', () => {
+    const r = parseToolCall('update_task', {
+      task_id: 'task-1', status: null, due_date: null, assignee_id: null, priority: null,
+    }, known)
+    assert.equal(r.ok, false)
+  })
+
+  test('a null title is still a missing title', () => {
+    const r = parseToolCall('create_task', { title: null }, known)
+    assert.equal(r.ok, false)
+    assert.match((r as any).error, /needs a title/)
+  })
+
+  test('is_recurring: null is not true, so no schedule is demanded', () => {
+    const r = parseToolCall('create_task', { title: 'Audit', is_recurring: null, frequency: null }, known)
+    assert.equal(r.ok, true)
+    assert.equal('is_recurring' in (r as any).action, false)
   })
 })

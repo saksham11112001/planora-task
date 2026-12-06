@@ -69,23 +69,25 @@ export const STATUSES = ['todo', 'in_progress', 'in_review', 'completed', 'cance
  * The tool definitions sent to the model.
  *
  * `strict: true` with `additionalProperties: false` keeps the arguments
- * schema-valid, but it does NOT make them *correct* — an id can still be
+ * schema-valid, but it does NOT make them *correct* -- an id can still be
  * invented, and a date can still be nonsense. Hence the validation below.
  *
- * NO NULLABLE UNION TYPES. Every optional field is a plain type left out of
- * `required`, never `type: ['string', 'null']`. Two reasons, in order:
+ * THIS IS THE PRODUCT'S IDEA OF "REQUIRED", NOT THE VENDOR'S.
  *
- *   1. A strict request allows at most 16 parameters that use a union type or
- *      a type array, counted across every strict schema in the request. The
- *      nullable spelling put this at 17 — one over — which is a 400 on every
- *      single request, and nothing short of a live API key would have shown it.
- *   2. The docs call union types "especially expensive" because the grammar
- *      compilation cost is exponential in them.
+ * Here `required` means what it says: a task must have a title, an update must
+ * name a task, and everything else is genuinely optional. That is the contract
+ * `parseToolCall` enforces, and it is kept in these terms on purpose.
  *
- * Omitting a field is the correct way to say "not mentioned" anyway, and
- * `parseToolCall` already treats absent, null and empty identically, so this
- * costs nothing in expressiveness. The optional-parameter budget (24 across
- * the request) sits at 17 and is not near its ceiling.
+ * OpenAI's strict mode wants something different -- every property listed in
+ * `required`, with optional fields expressed as a value that may be null. That
+ * translation lives in lib/assistant/openaiSchema.ts (`toOpenAITools`), which
+ * is where the vendor's rules are written down, tested, and kept out of here.
+ * Changing providers should mean changing that file, not this one.
+ *
+ * One consequence to be aware of when editing the descriptions below: under
+ * strict mode the model CANNOT leave a field out, so a description that says
+ * "omit this" is asking for something impossible and invites it to invent a
+ * value instead. They say "null" for that reason.
  */
 export const ASSISTANT_TOOLS = [
   {
@@ -93,20 +95,20 @@ export const ASSISTANT_TOOLS = [
     description:
       'Raise a new task. Use when the person wants something tracked, filed, prepared or chased. ' +
       'Only set client_id or assignee_id to an id that appears in the supplied context — never invent one, ' +
-      'and leave the field out if nobody obviously matches.',
+      'and use null if nobody obviously matches.',
     strict: true,
     input_schema: {
       type: 'object',
       additionalProperties: false,
       properties: {
         title:       { type: 'string',  description: 'Short imperative title, e.g. "File GSTR-3B for March".' },
-        description: { type: 'string',  description: 'Only if the person gave detail beyond the title. Omit otherwise.' },
-        client_id:   { type: 'string',  description: 'Id from the context list. Omit if unclear.' },
-        assignee_id: { type: 'string',  description: 'Id from the context list. Omit if unclear.' },
-        due_date:    { type: 'string',  description: 'YYYY-MM-DD. Resolve relative dates against today, given in the prompt. Omit if no date was given.' },
-        priority:    { type: 'string',  enum: ['low', 'medium', 'high', 'urgent'], description: 'Omit unless they said how urgent it is.' },
-        is_recurring:{ type: 'boolean', description: 'Only set, and only to true, if they asked for something repeating.' },
-        frequency:   { type: 'string',  description: 'Required with is_recurring. e.g. monthly_20, quarterly_7, annual_31jul, weekly_mon.' },
+        description: { type: 'string',  description: 'Only if the person gave detail beyond the title. null otherwise.' },
+        client_id:   { type: 'string',  description: 'Id from the context list. null if unclear -- never a guess.' },
+        assignee_id: { type: 'string',  description: 'Id from the context list. null if unclear -- never a guess.' },
+        due_date:    { type: 'string',  description: 'YYYY-MM-DD. Resolve relative dates against today, given in the prompt. null if no date was given.' },
+        priority:    { type: 'string',  enum: ['low', 'medium', 'high', 'urgent'], description: 'null unless they said how urgent it is.' },
+        is_recurring:{ type: 'boolean', description: 'true only if they asked for something repeating. Otherwise false or null.' },
+        frequency:   { type: 'string',  description: 'Required when is_recurring is true, null otherwise. e.g. monthly_20, quarterly_7, annual_31jul, weekly_mon.' },
       },
       required: ['title'],
     },
@@ -122,10 +124,10 @@ export const ASSISTANT_TOOLS = [
       additionalProperties: false,
       properties: {
         task_id:     { type: 'string', description: 'Exact id from the context list.' },
-        status:      { type: 'string', enum: [...STATUSES], description: 'Omit unless the status is changing.' },
-        due_date:    { type: 'string', description: 'YYYY-MM-DD. Omit unless the date is changing.' },
-        assignee_id: { type: 'string', description: 'Id from the context list. Omit unless the assignee is changing.' },
-        priority:    { type: 'string', enum: [...PRIORITIES], description: 'Omit unless the priority is changing.' },
+        status:      { type: 'string', enum: [...STATUSES], description: 'null unless the status is changing.' },
+        due_date:    { type: 'string', description: 'YYYY-MM-DD. null unless the date is changing.' },
+        assignee_id: { type: 'string', description: 'Id from the context list. null unless the assignee is changing.' },
+        priority:    { type: 'string', enum: [...PRIORITIES], description: 'null unless the priority is changing.' },
       },
       required: ['task_id'],
     },
@@ -141,11 +143,11 @@ export const ASSISTANT_TOOLS = [
       additionalProperties: false,
       properties: {
         status:      { type: 'string', enum: [...STATUSES] },
-        client_id:   { type: 'string', description: 'Id from the context list.' },
-        assignee_id: { type: 'string', description: 'Use the current user id for "my"/"mine".' },
-        due_before:  { type: 'string', description: 'YYYY-MM-DD.' },
-        due_after:   { type: 'string', description: 'YYYY-MM-DD.' },
-        search:      { type: 'string', description: 'Free text to match in the title.' },
+        client_id:   { type: 'string', description: 'Id from the context list, or null.' },
+        assignee_id: { type: 'string', description: 'Use the current user id for "my"/"mine", or null.' },
+        due_before:  { type: 'string', description: 'YYYY-MM-DD, or null.' },
+        due_after:   { type: 'string', description: 'YYYY-MM-DD, or null.' },
+        search:      { type: 'string', description: 'Free text to match in the title, or null.' },
       },
       required: [],
     },

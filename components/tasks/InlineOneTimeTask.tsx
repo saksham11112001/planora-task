@@ -255,15 +255,19 @@ export function InlineOneTimeTask({ members, clients, currentUserId, onCreated, 
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ title: title.trim() }),
               })
-              if (r.ok) {
-                const d = await r.json()
-                if (d.description) setDescription(d.description)
-                if (d.priority)    setPriority(d.priority)
-                if (d.frequency)   { setMakeRecurring(true); setRecurringFreq(d.frequency) }
-                if (d.subtasks?.length) {
-                  setCompSubtasks(d.subtasks.map((t: string) => ({ title: t, required: false })))
-                }
+              const d = await r.json().catch(() => null)
+              if (!r.ok || !d) {
+                toast.error(d?.error ?? 'The AI could not suggest anything. Try again.')
+                return
               }
+              if (d.description) setDescription(d.description)
+              if (d.priority)    setPriority(d.priority)
+              if (d.frequency)   { setMakeRecurring(true); setRecurringFreq(d.frequency) }
+              if (d.subtasks?.length) {
+                setCompSubtasks(d.subtasks.map((t: string) => ({ title: t, required: false })))
+              }
+            } catch {
+              toast.error('The AI could not be reached. Nothing has been changed.')
             } finally { setAiSuggesting(false) }
           }}
           title="AI Suggest"

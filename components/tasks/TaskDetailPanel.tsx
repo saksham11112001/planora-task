@@ -1365,13 +1365,20 @@ export function TaskDetailPanel({ task, members, clients, currentUserId, userRol
                           method: 'POST', headers: { 'Content-Type': 'application/json' },
                           body: JSON.stringify({ title: task.title }),
                         })
-                        if (r.ok) {
-                          const d = await r.json()
-                          if (d.description) {
-                            setDescription(d.description)
-                            patch({ description: d.description })
-                          }
+                        const d = await r.json().catch(() => null)
+                        // The route now reports a failure as a failure rather
+                        // than as a 200 carrying an empty string, so there is
+                        // something to say. Without this the spinner simply
+                        // stopped and nothing happened, which reads as the
+                        // button being broken.
+                        if (!r.ok || !d?.description) {
+                          toast.error(d?.error ?? 'The AI could not write a description. Try again.')
+                          return
                         }
+                        setDescription(d.description)
+                        patch({ description: d.description })
+                      } catch {
+                        toast.error('The AI could not be reached. Nothing has been changed.')
                       } finally { setAiLoading(false) }
                     }}
                     style={{ position: 'absolute', top: 6, right: 0, background: 'none', border: 'none',
@@ -2128,7 +2135,16 @@ export function TaskDetailPanel({ task, members, clients, currentUserId, userRol
                               method: 'POST', headers: { 'Content-Type': 'application/json' },
                               body: JSON.stringify({ taskId: task.id }),
                             })
-                            if (r.ok) { const d = await r.json(); setChaserDraft(d) }
+                            const d = await r.json().catch(() => null)
+                            // An empty draft used to open a box with copy
+                            // buttons that put nothing on the clipboard.
+                            if (!r.ok || !d?.email) {
+                              toast.error(d?.error ?? 'The AI could not draft that. Try again.')
+                              return
+                            }
+                            setChaserDraft(d)
+                          } catch {
+                            toast.error('The AI could not be reached. Nothing has been changed.')
                           } finally { setChaserLoading(false) }
                         }}
                         style={{ display: 'inline-flex', alignItems: 'center', gap: 6,

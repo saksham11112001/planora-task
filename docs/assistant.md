@@ -75,14 +75,44 @@ Both were found by audit, after the code was written and before it ever ran.
 Neither has a local symptom — only a live API key or a real firm's data would
 have shown them.
 
-**No nullable union types in the tool schemas.** A strict request allows at
-most **16** parameters using a union type or type array, counted across every
-strict schema in the request. Writing optional fields the obvious way —
-`type: ['string', 'null']` — put this at **17**. One over, and every single
-request would have returned a 400. Optional fields are now plain types left
-out of `required`, which is the correct way to say "not mentioned" anyway. The
-limits are pinned in `tests/assistantActions.test.ts` because nothing else
-would catch a regression.
+**Strict mode's idea of "required" is not the product's.** OpenAI's strict mode
+demands that *every* property appear in `required`, that `additionalProperties`
+be `false`, and that an optional field be expressed as one that must be present
+and may be null (`type: ["string","null"]`). Break any of those and it is a 400
+on every single request.
+
+This is worth dwelling on, because it is the exact inverse of the rule the code
+was first written against. Under Anthropic's strict schemas, parameters using a
+union type were capped at 16 per request, and spelling optional fields as
+`['string','null']` put these three schemas at **17** — one over, a 400 on
+every call. The fix there was to remove every nullable union. The fix here is
+to add one to every optional field.
+
+The same three tools satisfy both rules only because they are written down in
+one place and translated in another:
+
+| File | Whose rules |
+|---|---|
+| `lib/assistant/actions.ts` | the product's — `title` is required, the rest is optional |
+| `lib/assistant/openaiSchema.ts` | the vendor's — everything required, optional means nullable |
+
+`parseToolCall` was not touched when providers changed, and that is the point
+of the split.
+
+One trap inside the adapter deserves naming. Widening a field's `type` to
+include `null` is not enough when it has an `enum`: `enum` restricts the value
+to its listed members, so a field that is nullable by type and non-null by enum
+permits *nothing at all*. A model that cannot legally leave a field unset does
+not leave it unset — it invents a value, which is the single thing this feature
+must never do. `null` goes into both, and a test pins it.
+
+**Null now means "not mentioned", and that is load-bearing.** Since the model
+can no longer omit a field, every optional one must accept `null` and read it
+as silence. `validDate`, `optionalId` and `optionalEnum` already opened with
+that check, and `update_task` already read a null `due_date` as "not mentioned"
+rather than "clear it" — so nothing had to change. But it was incidental
+before and it is structural now, so there are tests for it: an all-null payload
+must parse identically to a bare one.
 
 **The client list is paged, not `.limit(2000)`.** PostgREST caps one response
 at `max-rows` (1,000 on Supabase's defaults) and truncates **silently** — no
@@ -90,6 +120,13 @@ error, just a short array. A firm past that cap would have had clients simply
 missing from the assistant while visible everywhere else, and with no
 `ORDER BY` not even the same ones twice. This is the repeat offender in this
 codebase; it now uses `fetchAllRows`, as the task list already does.
+
+**Reasoning tokens are charged to `max_output_tokens`.** The cap is 4,000 for a
+proposal of a few hundred tokens, which looks absurdly generous and is not: the
+thinking comes out of the same budget, and when it runs out the response is
+`incomplete` with the tool call cut off mid-field. A truncated argument object
+parses as a plausible partial one rather than as an error, so `status` is
+checked *before* anything is read out of the response.
 
 ### Why reads run immediately and writes always ask
 
@@ -106,22 +143,27 @@ UI cannot drift from what is actually sent.
 
 ## What it costs
 
-Each request is one call to `claude-opus-5-5` at **$4 / $20 per MTok**, with
-cache reads at **$0.20**. The system prompt and tool definitions sit behind a
-cache breakpoint, so after the first call of each five-minute window they are
-billed at the cache-read rate.
+Each request is one call to **`gpt-6.2-sol`** via the Responses API at
+**$2 / $10 per MTok**, with cached input at **$0.10**.
 
-A typical request works out at roughly **$0.01 — about ₹0.90**. Concretely:
+A typical request works out at roughly **$0.006 — about ₹0.55**. Concretely:
 
 | Part | Tokens | Rate | Cost |
 |---|---|---|---|
-| System + tools (cached) | ~1,150 | $0.20 | $0.0002 |
-| Org shortlist + prompt | ~500 | $4 | $0.0020 |
-| Thinking + the proposal | ~400 | $20 | $0.0080 |
+| Instructions + tools | ~1,150 | $2 | $0.0023 |
+| Org shortlist + prompt | ~500 | $2 | $0.0010 |
+| Reasoning + the proposal | ~400 | $10 | $0.0040 |
 
-So a firm making 30 assistant requests a day spends roughly **$9 a month**.
+So a firm making 30 assistant requests a day spends roughly **$5 a month**.
 Every response returns its own `usage` block, so this is measurable rather than
 estimated once it is running.
+
+Note what the table does *not* claim. Prompt caching is automatic — there is no
+`cache_control` marker to place, the provider matches on the prefix itself —
+but the **minimum cacheable prefix is around 1,024 tokens**, and the
+instructions plus tool definitions sit right at that boundary. The cached rate
+may simply not apply. `usage.cache_read` is reported for exactly this reason:
+read it rather than assume it.
 
 Three things hold the bill down, and they are not incidental:
 
@@ -129,32 +171,54 @@ Three things hold the bill down, and they are not incidental:
   more than the rest of the request put together. It is also *less accurate* —
   a model asked to pick "Sharma" from two thousand names will confidently pick
   a Sharma.
-- **`effort: 'low'`.** Reading one sentence and filling in a small form is not
-  deep work. Thinking cannot be switched off on this model; effort is the dial.
+- **`reasoning: { effort: 'low' }`.** Reading one sentence and filling in a
+  small form is not deep work. `'none'` and `'minimal'` would be cheaper
+  still, but per-model support for each value varies and an unsupported value
+  is a 400 — not a trade worth a hard failure to save a fraction of a cent.
 - **40 requests per person per hour**, through the existing distributed rate
   limiter. This is a cost control first and an abuse control second.
 
 ### If you would rather pay less
 
-Switch `MODEL` in `app/api/assistant/interpret/route.ts` to
-`claude-haiku-5-5` — **$0.10 / $0.50 per MTok**, roughly a fortieth of the
-cost, around $0.25 a month at the volume above. For a task shaped like this one
-(short input, small structured output, heavy validation afterwards) it is a
-reasonable trade, and the validation layer is identical either way.
+Set `OPENAI_MODEL` to **`gpt-6-luna`** — $0.10 / $0.50 per MTok, roughly a
+twentieth of the cost, around $0.25 a month at the volume above. For a task
+shaped like this one (short input, small structured output, heavy validation
+afterwards) it is a reasonable trade, and the validation layer is identical
+either way. No deploy needed and no code change: the model is read from the
+environment at request time.
 
-I have left the default at Opus because picking a cheaper model to save your
-money is your call to make, not mine. Changing it is a one-line edit.
-
----
+The four smaller AI features (`/api/ai/*` — describe a task, suggest a task,
+draft a client chaser, the dashboard briefing) already default to `gpt-6-luna`,
+overridable with `OPENAI_MODEL_FAST`.
 
 ## Switching it on
 
-Set `ANTHROPIC_API_KEY` in Vercel production. Nothing else is required.
+Set **`OPENAI_API_KEY`** in Vercel production. Nothing else is required.
+
+| Variable | Required | Default |
+|---|---|---|
+| `OPENAI_API_KEY` | yes | — |
+| `OPENAI_MODEL` | no | `gpt-6.2-sol` — the assistant |
+| `OPENAI_MODEL_FAST` | no | `gpt-6-luna` — the four `/api/ai/*` features |
+
+The same one key switches on all five AI features; there is no separate
+assistant key.
 
 Without it the feature switches itself off cleanly: `GET
 /api/assistant/interpret` reports `enabled: false`, and the search palette
 shows no assistant row, no keyboard hint and no shortcut. A door that does not
 open is worse than no door, so there isn't one.
+
+The key is read **inside the request handler, never at module scope**. Next
+evaluates module scope during the build, so a key captured there is the
+*build's* environment rather than the running deployment's — the feature then
+works locally and is dark in production for no visible reason, which is a
+genuinely horrible thing to debug.
+
+Nothing is retained on OpenAI's side: the request sets `store: false`. The
+exchange is single-turn and the next request rebuilds its context from the
+database, so a stored copy of a firm's client list would be liability for no
+benefit.
 
 ---
 
@@ -179,10 +243,12 @@ a route mapping to `toRequest`, and tests for each.
 
 | File | What it holds |
 |---|---|
-| `lib/assistant/actions.ts` | The catalogue, the validation, the confirmation sentence, the route mapping. Pure. |
+| `lib/assistant/actions.ts` | The catalogue, the validation, the confirmation sentence, the route mapping. Pure, and provider-neutral. |
+| `lib/assistant/openaiSchema.ts` | The one file that knows OpenAI's strict-mode dialect. Pure. |
 | `lib/assistant/context.ts` | Name matching and the shortlist. Pure. |
-| `app/api/assistant/interpret/route.ts` | Auth, org scoping, rate limit, the Claude call. Proposes only — never writes. |
+| `lib/ai/openai.ts` | Shared client, model tiers, and the plain-prose helper the four `/api/ai/*` routes use. |
+| `app/api/assistant/interpret/route.ts` | Auth, org scoping, rate limit, the model call. Proposes only — never writes. |
 | `components/assistant/AssistantPanel.tsx` | The propose → confirm → do flow. |
 | `components/search/SearchModal.tsx` | The one row that opens it. |
-| `tests/assistantActions.test.ts` | 43 tests, including the schema-limit guards |
+| `tests/assistantActions.test.ts` | 56 tests: validation, the catalogue, the adapter, and null-means-silence |
 | `tests/assistantContext.test.ts` | 22 tests |
