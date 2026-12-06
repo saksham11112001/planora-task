@@ -286,6 +286,57 @@ export async function POST(request: NextRequest) {
     // Create default workspace
     await admin.from('workspaces').insert({ org_id: org.id, name: 'My workspace', color: '#0d9488', is_default: true, created_by: user.id })
 
+    // ── Switch the CA Compliance module on for accounting practices ──────────
+    //
+    // Without this, every new firm starts with ca_compliance_mode OFF. The flag
+    // has no row in org_feature_settings, useOrgSettings falls back to false,
+    // and the sidebar hides six items: CA Compliance, DSC Expiry, Notices,
+    // Pending Docs, Annual Calendar, and Missed Tasks (that last one is also
+    // manager-gated, so a member sees five). The statutory task catalogue
+    // -- the one reason a CA firm would pick this over a generic task manager --
+    // is invisible for the whole 14-day trial, during which they decide whether
+    // to pay. The dashboard setup guide meanwhile marks "Set up CA Compliance"
+    // as START HERE and links to a page with no way back to it from the nav.
+    //
+    // The default of false was right when the module shipped: an existing firm
+    // should not find an unexplained page in its sidebar one morning. That
+    // reasoning never applied to an org being created right now, and this only
+    // runs at creation, so no existing org is touched.
+    //
+    // Targeted, not blanket. role_title and industry are already collected on
+    // the signup form and, until now, written to marketing_data and never read
+    // again. A plumbing business that signs up should not get GST return
+    // tracking in its sidebar, so only an accounting signup is switched on.
+    //
+    // No plan problem: isFirstOrg grants plan_tier 'pro' on a 14-day trial, and
+    // ca_compliance_mode requires 'pro'. A second org (plan 'free') would see
+    // the nav item and hit the paywall on use, so it is left off there.
+    // Exact values from the signup form (ROLE_OPTIONS / INDUSTRIES in
+    // app/onboarding/page.tsx), not a pattern. A regex over a free-text-ish
+    // field matches by accident -- a case-insensitive /CA/ also hits
+    // "Vacation" -- and it fails in the wrong direction: a business that
+    // never asked for GST tracking finds it in its sidebar. Exact options
+    // fail CLOSED: if the form's wording changes the module stays off and
+    // someone notices, rather than switching on for every signup.
+    const ACCOUNTING_ROLES = ['CA / Chartered Accountant', 'CPA / Tax Professional']
+    const isAccountingSignup =
+      hint !== 'msme' &&
+      (ACCOUNTING_ROLES.includes(role_title ?? '') || industry === 'Accounting & Finance')
+
+    if (isAccountingSignup && isFirstOrg) {
+      // upsert, not insert: the same shape app/api/coupon/route.ts already uses,
+      // so a coupon applied later cannot collide with this row.
+      const { error: featErr } = await admin.from('org_feature_settings')
+        .upsert(
+          { org_id: org.id, feature_key: 'ca_compliance_mode', is_enabled: true },
+          { onConflict: 'org_id,feature_key' }
+        )
+      // Deliberately not fatal. A firm whose sidebar is missing one module is a
+      // worse product; a firm whose signup failed outright has no product. The
+      // toggle stays available in Settings -> Features either way.
+      if (featErr) console.error('[onboarding] could not enable ca_compliance_mode', featErr.message)
+    }
+
     // Fire welcome email sequence (welcome now + day-2 follow-up via Inngest)
     try {
       const { inngest: inngestClient } = await import('@/lib/inngest/client')
