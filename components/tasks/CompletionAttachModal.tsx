@@ -93,7 +93,7 @@ export function CompletionAttachModal({ taskId, taskTitle, onConfirm, onCancel }
               {taskTitle}
             </p>
           </div>
-          <button onClick={onCancel} style={{ background: 'none', border: 'none',
+          <button aria-label="Cancel" title="Cancel" onClick={onCancel} style={{ background: 'none', border: 'none',
             cursor: 'pointer', color: 'var(--text-muted)', padding: 4 }}>
             <X style={{ width: 16, height: 16 }}/>
           </button>

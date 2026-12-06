@@ -3,7 +3,7 @@ import { useState, useEffect, useRef }  from 'react'
 import { useRouter } from 'next/navigation'
 import Link          from 'next/link'
 import { ArrowLeft } from 'lucide-react'
-import { toast }     from '@/store/appStore'
+import { toast, confirmAction}     from '@/store/appStore'
 
 const COLORS = ['#0d9488','#7c3aed','#dc2626','#ca8a04','#0891b2','#16a34a','#db2777','#ea580c','#64748b']
 const STATUSES = ['active','inactive','prospect']
@@ -75,11 +75,11 @@ export function ClientEditForm({ client }: { client: any }) {
       const detail = parts.length
         ? `This will ${parts.join(' and ')}.`
         : 'This client has no open tasks or compliance assignments.'
-      if (!confirm(
-        `Mark ${client.name} inactive?\n\n${detail}\n\n` +
-        'Nothing is deleted. Archived tasks go to Trash, and making the client ' +
-        'active again restores exactly these.'
-      )) return
+      if (!(await confirmAction({
+        title: `Mark ${client.name} inactive?`,
+        body: `${detail} Nothing is deleted — archived tasks go to Trash, and making the client active again restores exactly these.`,
+        confirmLabel: 'Mark inactive',
+      }))) return
     }
 
     setSaving(true)
@@ -107,7 +107,12 @@ export function ClientEditForm({ client }: { client: any }) {
   }
 
   async function handleDelete() {
-    if (!confirm(`Delete ${client.name}? This cannot be undone.`)) return
+    if (!(await confirmAction({
+      title: `Delete ${client.name}?`,
+      body: 'This cannot be undone. To keep their history instead, mark the client inactive.',
+      confirmLabel: 'Delete client',
+      destructive: true,
+    }))) return
     const res = await fetch(`/api/clients/${client.id}`, { method: 'DELETE' })
     if (res.ok) { toast.success('Client deleted'); router.push('/clients') }
     else { const d = await res.json(); toast.error(d.error ?? 'Failed') }

@@ -83,6 +83,7 @@ export default function MsmeFeedbackButton() {
             ) : (
               <>
                 <textarea
+                  autoFocus
                   value={message}
                   onChange={e => setMessage(e.target.value)}
                   placeholder="Describe the issue or feedback…"

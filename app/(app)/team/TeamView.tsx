@@ -8,6 +8,9 @@ import { toast }      from '@/store/appStore'
 import { fmtDate, localDayStr } from '@/lib/utils/format'
 import { UserPermissionsPanel } from '../settings/members/UserPermissionsPanel'
 import type { RolePermissions } from '@/lib/hooks/useOrgSettings'
+import { useEscapeToClose } from '@/lib/hooks/useEscapeToClose'
+import { useDismissGuard } from '@/lib/hooks/useDismissGuard'
+import { mutateJson } from '@/lib/http/mutate'
 
 const ROLES = ['admin','manager','member','viewer'] as const
 const ROLE_DESC: Record<string, string> = {
@@ -105,6 +108,15 @@ export function TeamView({ members: initialMembers, canManage, isAdmin = false, 
   const [editName,      setEditName]      = useState('')
   const [editPhone,     setEditPhone]     = useState('')
   const [editSaving,    setEditSaving]    = useState(false)
+
+  // Both fields arrive seeded from the member, so dirty means changed, not
+  // filled -- opening someone's details to read them is not unsaved work.
+  const editDirty = !!editingMember && (
+    editName  !== editingMember.name ||
+    editPhone !== (editingMember.phone_number ?? '')
+  )
+  const closeEdit = useDismissGuard(editDirty, () => setEditingMember(null))
+  useEscapeToClose(!!editingMember, closeEdit)
   const [showHeatmap, setShowHeatmap] = useState(false)
 
   // ── Leaderboard data ─────────────────────────────────────────────────────
@@ -117,14 +129,15 @@ export function TeamView({ members: initialMembers, canManage, isAdmin = false, 
     e.preventDefault()
     if (!invEmail.trim()) return
     setInviting(true)
-    const res = await fetch('/api/team', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: invEmail.trim(), role: invRole }),
+    // Through the shared helper because a bare `await fetch` REJECTS when the
+    // connection drops, which skipped setInviting(false) and left the button
+    // saying "Inviting..." for ever with no error. `await res.json()` did the
+    // same on a 502, which answers with an HTML page rather than JSON.
+    const res = await mutateJson('/api/team', {
+      method: 'POST', body: { email: invEmail.trim(), role: invRole },
     })
     setInviting(false)
-    const d = await res.json()
     if (res.ok) { toast.success('Invite sent!'); setInvEmail(''); setShowInvite(false); router.refresh() }
-    else toast.error(d.error ?? 'Failed to invite')
   }
 
   // ── Bulk invite ────────────────────────────────────────────────────────────
@@ -176,17 +189,14 @@ export function TeamView({ members: initialMembers, canManage, isAdmin = false, 
     const snapshot = members.find(m => m.id === userId)
     setMembers(p => p.filter(m => m.id !== userId))
     setRemovingId(userId)
-    const res = await fetch('/api/team', {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ user_id: userId, is_active: false }),
-    })
+    // The rollback goes to the helper so it runs on a DROPPED CONNECTION too.
+    // Written out here it only ran for an error status: a network blip left
+    // the person gone from the list and still a member on the server.
+    const res = await mutateJson('/api/team', {
+      method: 'PATCH', body: { user_id: userId, is_active: false },
+    }, { rollback: () => { if (snapshot) setMembers(p => [...p, snapshot]) } })
     setRemovingId(null)
     if (res.ok) { toast.success(`${memberName} removed from the workspace`); router.refresh() }
-    else {
-      // Rollback
-      if (snapshot) setMembers(p => [...p, snapshot])
-      const d = await res.json().catch(() => ({})); toast.error(d.error ?? 'Failed to remove member')
-    }
   }
 
   // ── Role change ────────────────────────────────────────────────────────────
@@ -197,17 +207,16 @@ export function TeamView({ members: initialMembers, canManage, isAdmin = false, 
     setMembers(p => p.map(m => m.id === userId ? { ...m, role: newRole } : m))
     setRoleEditing(null); setRoleDropPos(null)
     setSaving(userId)
-    const res = await fetch('/api/team', {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ user_id: userId, role: newRole }),
-    })
+    // Same reason as removeMember: on a network failure the old code left the
+    // new role on screen for ever, so the list claimed a permission change
+    // that had not happened.
+    const res = await mutateJson('/api/team', {
+      method: 'PATCH', body: { user_id: userId, role: newRole },
+    }, { rollback: () => {
+      if (prevRole) setMembers(p => p.map(m => m.id === userId ? { ...m, role: prevRole } : m))
+    } })
     setSaving(null)
     if (res.ok) { toast.success('Role updated'); router.refresh() }
-    else {
-      // Rollback
-      if (prevRole) setMembers(p => p.map(m => m.id === userId ? { ...m, role: prevRole } : m))
-      const d = await res.json(); toast.error(d.error ?? 'Failed to update role')
-    }
   }
 
   // ── Edit member info ───────────────────────────────────────────────────────
@@ -722,7 +731,7 @@ export function TeamView({ members: initialMembers, canManage, isAdmin = false, 
             background: 'rgba(0,0,0,0.4)', backdropFilter: 'blur(2px)',
             display: 'flex', alignItems: 'center', justifyContent: 'center',
           }}
-            onClick={() => !editSaving && setEditingMember(null)}>
+            onClick={() => !editSaving && closeEdit()}>
             <div onClick={e => e.stopPropagation()}
               style={{
                 background: 'var(--surface)', borderRadius: 14,

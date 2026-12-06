@@ -7,6 +7,8 @@ import {
   openPipeline, weightedPipeline,
   type Lead, type LeadStage,
 } from '@/lib/crm'
+import { useEscapeToClose } from '@/lib/hooks/useEscapeToClose'
+import { useDismissGuard } from '@/lib/hooks/useDismissGuard'
 
 interface Member { id: string; name: string }
 interface Perms {
@@ -271,6 +273,11 @@ function LeadDetail({
   const [kind, setKind] = useState('note')
   const [saving, setSaving] = useState(false)
 
+  // A half-written note is the only thing in here that is not already saved.
+  // Escape and a click outside ask before binning it; the X still closes.
+  const requestClose = useDismissGuard(!!note.trim(), onClose)
+  useEscapeToClose(!busy, requestClose)
+
   const loadActivities = useCallback(async () => {
     try {
       const r = await fetch(`/api/leads/${lead.id}/activities`)
@@ -304,7 +311,7 @@ function LeadDetail({
 
   return (
     <div
-      onClick={onClose}
+      onClick={requestClose}
       style={{
         position: 'fixed', inset: 0, zIndex: 50, background: 'rgba(0,0,0,0.45)',
         display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16,

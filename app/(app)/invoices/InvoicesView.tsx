@@ -1,9 +1,11 @@
 'use client'
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { Plus, X, DollarSign, Receipt, ChevronDown, Trash2, Edit3, Eye, Check, Send, AlertCircle, Search, Filter, Building2, Star } from 'lucide-react'
-import { toast } from '@/store/appStore'
+import { toast, confirmAction} from '@/store/appStore'
 import type { Invoice, InvoiceStatus } from '@/types'
 import { INVOICE_STATUS_CONFIG as STATUS_CFG } from '@/types'
+import { useEscapeToClose } from '@/lib/hooks/useEscapeToClose'
+import { useDismissGuard } from '@/lib/hooks/useDismissGuard'
 
 interface Client { id: string; name: string; color: string }
 interface ClientGroupOption { id: string; name: string; color: string }
@@ -95,6 +97,23 @@ function InvoiceModal({ clients, companyCodes, groups = [], invoice, onClose, on
   const [unbilledTasks,   setUnbilledTasks]   = useState<any[]>([])
   const [loadingTasks,    setLoadingTasks]    = useState(false)
   const [saving,          setSaving]          = useState(false)
+  // An invoice is the most typing anyone does in this app, and Escape or a
+  // stray click outside used to bin all of it without a word. Compare the form
+  // against how it looked on arrival rather than against empty, so editing an
+  // existing invoice is judged on what actually changed.
+  //
+  // `gstin` is deliberately left out: the effect above autofills it from the
+  // selected company code just after mount, so including it would mark an
+  // untouched form dirty and prompt on every dismissal -- which is how people
+  // learn to click through prompts without reading them.
+  const signature = JSON.stringify({
+    recipientType, groupId, clientId, title, issueDate, dueDate, notes,
+    gstRate, discountAmount, selectedCodeId,
+    items: items.map(i => [i.desc, i.qty, i.price, i.task_id ?? null]),
+  })
+  const arrivedAs = useRef(signature)
+  const requestClose = useDismissGuard(signature !== arrivedAs.current, onClose)
+  useEscapeToClose(!saving, requestClose)
 
   const { subtotal, gst_amount, total } = calcTotals(items, gstRate, discountAmount)
 
@@ -181,7 +200,7 @@ function InvoiceModal({ clients, companyCodes, groups = [], invoice, onClose, on
       position: 'fixed', inset: 0, zIndex: 200,
       background: 'rgba(0,0,0,0.45)', backdropFilter: 'blur(2px)',
       display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px',
-    }} onClick={e => { if (e.target === e.currentTarget) onClose() }}>
+    }} onClick={e => { if (e.target === e.currentTarget) requestClose() }}>
       <div style={{
         background: 'var(--surface)', borderRadius: 14,
         boxShadow: '0 20px 60px rgba(0,0,0,0.2)',
@@ -195,7 +214,7 @@ function InvoiceModal({ clients, companyCodes, groups = [], invoice, onClose, on
           <h2 style={{ fontSize: 15, fontWeight: 700, color: 'var(--text-primary)', flex: 1 }}>
             {isEdit ? 'Edit invoice' : 'New invoice'}
           </h2>
-          <button onClick={onClose}
+          <button aria-label="Close" title="Close" onClick={onClose}
             style={{ background: 'none', border: 'none', cursor: 'pointer',
               color: 'var(--text-muted)', display: 'flex', padding: 4, borderRadius: 6 }}>
             <X style={{ width: 16, height: 16 }}/>
@@ -611,7 +630,7 @@ function DrawerShell({ children, onClose }: { children: React.ReactNode; onClose
         <style>{`@keyframes slideInRight { from { transform: translateX(40px); opacity:0 } to { transform: translateX(0); opacity:1 } }`}</style>
         <div style={{ padding: '14px 20px', borderBottom:'1px solid var(--border)',
           display:'flex', alignItems:'center', justifyContent:'flex-end', flexShrink:0 }}>
-          <button onClick={onClose}
+          <button aria-label="Close" title="Close" onClick={onClose}
             style={{ background:'none', border:'none', cursor:'pointer',
               color:'var(--text-muted)', display:'flex', padding:4, borderRadius:6 }}>
             <X style={{ width:16, height:16 }}/>
@@ -883,6 +902,26 @@ function CompanyCodesModal({ codes, onClose, onChanged }: {
   const empty = { label: '', group_name: '', gstin: '', pan: '', cin: '', address: '', is_default: false }
   const [form, setForm] = useState<typeof empty>(empty)
 
+  // The form only exists while adding or editing, and openEdit seeds it from
+  // the stored code -- so compare against that rather than against blank, or
+  // opening an existing code to look at it would count as unsaved work.
+  const baseline = editing
+    ? {
+        label:      editing.label,
+        group_name: editing.group_name ?? '',
+        gstin:      editing.gstin ?? '',
+        pan:        editing.pan ?? '',
+        cin:        editing.cin ?? '',
+        address:    editing.address ?? '',
+        is_default: editing.is_default,
+      }
+    : empty
+  const formOpen = adding || !!editing
+  const dirty = formOpen
+    && (Object.keys(empty) as (keyof typeof empty)[]).some(k => form[k] !== baseline[k])
+  const requestClose = useDismissGuard(dirty, onClose)
+  useEscapeToClose(!saving, requestClose)
+
   function openAdd() {
     setForm(empty)
     setEditing(null)
@@ -942,7 +981,12 @@ function CompanyCodesModal({ codes, onClose, onChanged }: {
   }
 
   async function deleteCode(c: CompanyCode) {
-    if (!confirm(`Delete "${c.label}"?`)) return
+    if (!(await confirmAction({
+      title: `Delete ${c.label}?`,
+      body: 'Invoices already issued under this company code are not affected.',
+      confirmLabel: 'Delete code',
+      destructive: true,
+    }))) return
     const res = await fetch(`/api/invoices/company-codes/${c.id}`, { method: 'DELETE' })
     if (!res.ok) { toast.error('Failed to delete'); return }
     const updated = list.filter(x => x.id !== c.id)
@@ -954,7 +998,7 @@ function CompanyCodesModal({ codes, onClose, onChanged }: {
     <div style={{ position: 'fixed', inset: 0, zIndex: 200,
       background: 'rgba(0,0,0,0.45)', backdropFilter: 'blur(2px)',
       display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}
-      onClick={e => { if (e.target === e.currentTarget) onClose() }}>
+      onClick={e => { if (e.target === e.currentTarget) requestClose() }}>
       <div style={{ background: 'var(--surface)', borderRadius: 14,
         boxShadow: '0 20px 60px rgba(0,0,0,0.2)',
         width: '100%', maxWidth: 640, maxHeight: '88vh',
@@ -967,7 +1011,7 @@ function CompanyCodesModal({ codes, onClose, onChanged }: {
           <h2 style={{ fontSize: 15, fontWeight: 700, color: 'var(--text-primary)', flex: 1 }}>
             Company codes
           </h2>
-          <button onClick={onClose}
+          <button aria-label="Close" title="Close" onClick={onClose}
             style={{ background: 'none', border: 'none', cursor: 'pointer',
               color: 'var(--text-muted)', display: 'flex', padding: 4, borderRadius: 6 }}>
             <X style={{ width: 16, height: 16 }}/>

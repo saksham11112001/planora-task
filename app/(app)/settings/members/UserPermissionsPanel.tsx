@@ -4,6 +4,8 @@ import { createPortal } from 'react-dom'
 import { X, RotateCcw, Save, Info } from 'lucide-react'
 import { toast } from '@/store/appStore'
 import type { RolePermissions } from '@/lib/hooks/useOrgSettings'
+import { useEscapeToClose } from '@/lib/hooks/useEscapeToClose'
+import { useDismissGuard } from '@/lib/hooks/useDismissGuard'
 
 // ─── Feature catalogue (mirrors PermissionsView.tsx) ─────────────────────────
 
@@ -155,6 +157,17 @@ export function UserPermissionsPanel({
   })
   const [saving, setSaving] = useState(false)
 
+  // A screen of toggles with a Save button at the bottom is unsaved work like
+  // any other, so Escape and a click outside ask before dropping it.
+  //
+  // Comparing the serialised map is sound here because the initialiser above
+  // writes EVERY key (null where there is no override) and the toggles only
+  // ever change existing ones -- so the key set and its order are fixed, and
+  // returning a toggle to its original value compares equal again.
+  const arrivedAs = useRef(JSON.stringify(overrides))
+  const requestClose = useDismissGuard(JSON.stringify(overrides) !== arrivedAs.current, onClose)
+  useEscapeToClose(!saving, requestClose)
+
   // Resolve what value will actually be used for a key (override → role default → hardcoded)
   function resolvedValue(key: string): boolean {
     if (overrides[key] !== null && overrides[key] !== undefined) return overrides[key] as boolean
@@ -220,7 +233,7 @@ export function UserPermissionsPanel({
         backdropFilter: 'blur(2px)', zIndex: 9000,
         display: 'flex', alignItems: 'flex-start', justifyContent: 'center',
         padding: '40px 16px', overflowY: 'auto' }}
-      onClick={onClose}>
+      onClick={requestClose}>
 
       <div
         onClick={e => e.stopPropagation()}
@@ -246,7 +259,7 @@ export function UserPermissionsPanel({
               )}
             </p>
           </div>
-          <button onClick={onClose}
+          <button aria-label="Close" title="Close" onClick={onClose}
             style={{ width: 28, height: 28, borderRadius: 8, border: 'none',
               background: 'var(--surface-subtle, #f8fafc)', cursor: 'pointer',
               display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#94a3b8' }}>

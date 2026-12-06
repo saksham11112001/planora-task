@@ -13,6 +13,8 @@ import * as XLSX from 'xlsx'
 import { MSME_PACKS } from '@/lib/msme/packs'
 import { createClient } from '@/lib/supabase/client'
 import { RecordOfflineModal } from './RecordOfflineModal'
+import { confirmAction } from '@/store/appStore'
+import { mutateJson } from '@/lib/http/mutate'
 
 const ACCENT = '#0d9488'
 
@@ -591,16 +593,19 @@ export function MsmeView({ userRole, orgName }: Props) {
     e.preventDefault()
     setAddError(null)
     setAdding(true)
-    const res  = await fetch('/api/msme/vendors', {
+    // This is the form lib/http/safeFetch.ts was written for: the raw fetch
+    // and the unguarded res.json() both reject on a dropped connection or a
+    // 502 HTML page, which skipped setAdding(false) and left the button on
+    // "Adding..." with no error at all. Silent because this form shows the
+    // reason inline rather than as a toast.
+    const res = await mutateJson('/api/msme/vendors', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
       // Lands under the client currently on screen. With 'all' or 'none'
       // selected it is held at firm level and can be assigned later.
-      body: JSON.stringify({ vendor_name: vendorName, vendor_email: vendorEmail, gstin, client_id: clientId }),
-    })
-    const data = await res.json()
+      body: { vendor_name: vendorName, vendor_email: vendorEmail, gstin, client_id: clientId },
+    }, { silent: true })
     setAdding(false)
-    if (!res.ok) { setAddError(data.error ?? 'Failed to add vendor'); return }
+    if (!res.ok) { setAddError(res.error ?? 'Could not add the vendor'); return }
     setShowAdd(false)
     setVendorName(''); setVendorEmail(''); setGstin('')
     showToast(`${vendorName} added successfully`)
@@ -730,7 +735,13 @@ export function MsmeView({ userRole, orgName }: Props) {
 
   // ── Bulk delete ──────────────────────────────────────────────────────────
   async function handleBulkDelete() {
-    if (!confirm(`Remove ${checkedIds.size} vendor${checkedIds.size > 1 ? 's' : ''}? Vendors who have already been emailed will still count toward your slot usage.`)) return
+    const plural = checkedIds.size === 1 ? '' : 's'
+    if (!(await confirmAction({
+      title: `Remove ${checkedIds.size} vendor${plural}?`,
+      body: 'Any that have already been emailed still count toward your slot usage.',
+      confirmLabel: `Remove ${checkedIds.size} vendor${plural}`,
+      destructive: true,
+    }))) return
     const ids = Array.from(checkedIds)
     let deleted = 0, failed = 0
     for (const id of ids) {
@@ -764,11 +775,18 @@ export function MsmeView({ userRole, orgName }: Props) {
 
   // ── Delete ─────────────────────────────────────────────────────────────────
   async function handleDelete(vendorId: string) {
-    if (!confirm('Remove this vendor? This cannot be undone.')) return
+    if (!(await confirmAction({
+      title: 'Remove this vendor?',
+      body: 'This cannot be undone.',
+      confirmLabel: 'Remove vendor',
+      destructive: true,
+    }))) return
     setDeletingId(vendorId)
-    const res = await fetch(`/api/msme/vendors/${vendorId}`, { method: 'DELETE' })
+    // Never throws, so setDeletingId(null) always runs and the row cannot be
+    // left permanently disabled. Silent so this screen's own toast is used.
+    const res = await mutateJson(`/api/msme/vendors/${vendorId}`, { method: 'DELETE' }, { silent: true })
     setDeletingId(null)
-    if (!res.ok) { showToast('Failed to remove vendor', 'error'); return }
+    if (!res.ok) { showToast(res.error ?? 'Could not remove the vendor', 'error'); return }
     setSelectedId(null)
     showToast('Vendor removed')
     fetchVendors(true)

@@ -4,7 +4,9 @@ import {
   Plus, Copy, Check, Trash2, ToggleLeft, ToggleRight, Tag,
   Percent, Gift, X, Search, RefreshCw,
 } from 'lucide-react'
-import { toast } from '@/store/appStore'
+import { toast, confirmAction} from '@/store/appStore'
+import { useEscapeToClose } from '@/lib/hooks/useEscapeToClose'
+import { mutateJson } from '@/lib/http/mutate'
 
 /* ─── Types ────────────────────────────────────────────────────── */
 interface CouponRedemptionCount {
@@ -104,6 +106,7 @@ export function CouponsView({ initialCoupons }: Props) {
   const [search,     setSearch]     = useState('')
   const [filterType, setFilterType] = useState<string>('all')
   const [showCreate, setShowCreate] = useState(false)
+  useEscapeToClose(showCreate, () => setShowCreate(false))
   const [form,       setForm]       = useState<FormState>({ ...BLANK })
   const [saving,     setSaving]     = useState(false)
   const [copied,     setCopied]     = useState<string | null>(null)
@@ -155,12 +158,12 @@ export function CouponsView({ initialCoupons }: Props) {
   /* ── Delete ── */
   async function deleteCoupon(id: string) {
     setDeleting(id)
-    const res = await fetch(`/api/admin/coupons/${id}`, { method: 'DELETE' })
+    // mutateJson never throws, so setDeleting(null) below always runs. The
+    // raw fetch it replaces left the button spinning for ever on a blip.
+    const res = await mutateJson(`/api/admin/coupons/${id}`, { method: 'DELETE' })
     if (res.ok) {
       setCoupons(cs => cs.filter(c => c.id !== id))
       toast.success('Coupon deleted')
-    } else {
-      toast.error('Failed to delete coupon')
     }
     setDeleting(null)
   }
@@ -406,7 +409,15 @@ export function CouponsView({ initialCoupons }: Props) {
               {/* Actions */}
               <div style={{ display: 'flex', gap: 4 }}>
                 <button
-                  onClick={() => { if (confirm(`Delete coupon "${c.code}"?`)) void deleteCoupon(c.id) }}
+                  onClick={async () => {
+                    const ok = await confirmAction({
+                      title: `Delete the coupon ${c.code}?`,
+                      body: 'It stops working immediately. Subscriptions already using it are not affected.',
+                      confirmLabel: 'Delete coupon',
+                      destructive: true,
+                    })
+                    if (ok) void deleteCoupon(c.id)
+                  }}
                   disabled={deleting === c.id}
                   title="Delete coupon"
                   style={{ padding: '5px 7px', borderRadius: 6, border: '1px solid var(--border)', background: 'var(--surface)', cursor: 'pointer', color: '#dc2626', display: 'flex', alignItems: 'center', opacity: deleting === c.id ? 0.5 : 1 }}
@@ -442,6 +453,7 @@ export function CouponsView({ initialCoupons }: Props) {
               <div>
                 <label style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)', display: 'block', marginBottom: 6 }}>Coupon code *</label>
                 <input
+                  autoFocus
                   value={form.code}
                   onChange={e => setF('code', e.target.value.toUpperCase())}
                   placeholder="e.g. SUMMER50"

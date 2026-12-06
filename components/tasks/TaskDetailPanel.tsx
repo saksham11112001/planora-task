@@ -5,17 +5,18 @@ import type { CustomFieldDef } from '@/components/tasks/CustomFieldsPanel'
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { createPortal } from 'react-dom'
 import { useRouter } from 'next/navigation'
-import { X, ThumbsUp, ThumbsDown, Flag, Calendar, User, Briefcase, Send, Clock, Sparkles, ShieldCheck, RefreshCw, FolderPlus, ArrowRightLeft, ExternalLink, Link2, Repeat2, DollarSign } from 'lucide-react'
-import { FREQ_LABEL, FrequencyPickerButton } from '@/components/tasks/InlineRecurringTask'
+import { X, ThumbsUp, ThumbsDown, Flag, Calendar, User, Briefcase, Send, Clock, Sparkles, ShieldCheck, FolderPlus, ArrowRightLeft, ExternalLink, Link2, Repeat2, DollarSign } from 'lucide-react'
+import { FREQ_LABEL, getFreqLabel, FrequencyPickerButton } from '@/components/tasks/InlineRecurringTask'
 import { nextOccurrence, inferGranularFrequency, shiftDays } from '@/lib/utils/recurringSchedule'
 import { cn }             from '@/lib/utils/cn'
 import { saveTask, saveManyTasks } from '@/lib/tasks/mutate'
 import { PRIORITY_CONFIG, STATUS_CONFIG } from '@/types'
 import type { Task }      from '@/types'
-import { toast }          from '@/store/appStore'
+import { toast, confirmAction}          from '@/store/appStore'
 import { MentionTextarea, CommentText } from '@/components/tasks/MentionTextarea'
 import { isOverdue }      from '@/lib/utils/format'
 import { Avatar }         from '@/components/ui/Badge'
+import { mutateJson } from '@/lib/http/mutate'
 
 interface Props {
   task:           Task | null
@@ -395,25 +396,43 @@ export function TaskDetailPanel({ task, members, clients, currentUserId, userRol
   }, [task, flushPendingSave])
 
 
-  /* convert one-time task to recurring */
-  async function convertToRecurring() {
-    if (!task || converting) return
-    const freq = prompt('Frequency? (daily / weekly / monthly / quarterly / half_yearly / annual)', 'weekly')
-    if (!freq) return
-    const allowed = ['daily','weekly','bi_weekly','monthly','quarterly','half_yearly','annual']
-    if (!allowed.includes(freq.trim().toLowerCase())) {
-      toast.error('Invalid frequency. Use: daily, weekly, monthly, quarterly, half_yearly, annual')
-      return
-    }
+  /* convert one-time task to recurring
+   *
+   * This used to be window.prompt('Frequency? (daily / weekly / monthly /
+   * quarterly / half_yearly / annual)'). Three things were wrong with it, in
+   * increasing order of seriousness:
+   *
+   *   - You had to TYPE a schedule, and find out it was unacceptable only
+   *     after the dialog closed, via a toast listing the words you should have
+   *     used. Nothing on screen told you beforehand.
+   *   - It accepted seven coarse values, so "repeat on the 20th of each month"
+   *     — the single most common shape of work in an Indian CA practice — was
+   *     not expressible. Every other screen in the app can express it.
+   *   - The app already ships the picker for exactly this, and CLAUDE.md says
+   *     to use it for both creating and editing a frequency.
+   *
+   * It now opens the same picker used everywhere else, so the schedule is
+   * chosen rather than spelled, and granular values work. The route accepts
+   * granular frequencies, records them in custom_fields._granular_frequency
+   * and normalises the DB column itself.
+   */
+  async function convertToRecurring(freq: string) {
+    if (!task || converting || !freq) return
     setConverting(true)
     try {
+      // Computed here, exactly as the frequency editor below does it, so the
+      // first occurrence respects the chosen weekday or day-of-month. Sending
+      // the old due_date — which is what this did before — meant a task
+      // converted to "monthly on the 20th" kept whatever date it already had.
+      const today       = new Date().toISOString().split('T')[0]
+      const nextDate    = nextOccurrence(freq, shiftDays(today, -1))
       const res = await saveTask(task.id, {
         is_recurring: true,
-        frequency: freq.trim().toLowerCase(),
-        next_occurrence_date: task.due_date ?? new Date().toISOString().split('T')[0],
+        frequency: freq,
+        next_occurrence_date: nextDate,
       })
       if (res.ok) {
-        toast.success('Task converted to recurring ✓')
+        toast.success(`Now repeats ${(getFreqLabel(freq) || freq).toLowerCase()} ✓`)
         onUpdated?.()
         onClose()
       }
@@ -499,11 +518,16 @@ export function TaskDetailPanel({ task, members, clients, currentUserId, userRol
     // All other tasks: submit for approval (optimistic → in_review)
     const prevStatus = status
     setStatus('in_review')
-    const res = await fetch(`/api/tasks/${task.id}/approve`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ decision: 'submit' }),
-    })
-    const d = await res.json().catch(() => ({}))
+    // callApproveAPI below already guards its own fetch; this path did not.
+    // A dropped connection skipped the rollback and setCompleting(false), so
+    // the panel claimed "In review" for work nobody had been told about, with
+    // the button stuck mid-submit.
+    const res = await mutateJson<{ auto_completed?: boolean }>(
+      `/api/tasks/${task.id}/approve`,
+      { method: 'POST', body: { decision: 'submit' } },
+      { rollback: () => setStatus(prevStatus), silent: true },
+    )
+    const d = res.data ?? {}
     if (res.ok) {
       if (d.auto_completed) {
         setStatus('completed')
@@ -514,8 +538,8 @@ export function TaskDetailPanel({ task, members, clients, currentUserId, userRol
         onUpdated?.({ status: 'in_review', approval_status: 'pending' })
       }
     } else {
-      setStatus(prevStatus)   // rollback
-      toast.error(d.error ?? 'Could not submit — please try again')
+      // Already rolled back by the helper, above.
+      toast.error(res.error ?? 'Could not submit — please try again')
     }
     setCompleting(false)
   }
@@ -592,18 +616,21 @@ export function TaskDetailPanel({ task, members, clients, currentUserId, userRol
   async function addSubtask() {
     if (!newSubtitle.trim() || !task) return
     setAddingSub(true)
-    const r = await fetch('/api/tasks', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+    // This failed in complete silence: there was no else branch, so a refused
+    // write just didn't add the subtask and said nothing. The unguarded
+    // r.json() also meant a 502 stuck the button on "Adding...". The helper
+    // reports the server's own reason and cannot throw.
+    const r = await mutateJson<{ data?: any }>('/api/tasks', {
+      method: 'POST',
+      body: {
         title: newSubtitle.trim(), parent_task_id: task.id,
         project_id: task.project_id ?? null,
         assignee_id: newSubAssigneeId || task.assignee_id || null,
         due_date: newSubDueDate || null,
-      }),
+      },
     })
-    const d = await r.json()
-    if (r.ok) {
-      setSubtasks(p => [...p, d.data])
+    if (r.ok && r.data?.data) {
+      setSubtasks(p => [...p, r.data!.data])
       setNewSubtitle('')
       setNewSubAssigneeId('')
       setNewSubDueDate('')
@@ -847,7 +874,13 @@ export function TaskDetailPanel({ task, members, clients, currentUserId, userRol
   }
 
   async function deleteAttachment(attId: string, storagePath: string) {
-    if (!task || !confirm('Delete this attachment?')) return
+    if (!task) return
+    if (!(await confirmAction({
+      title: 'Delete this attachment?',
+      body: 'The file is removed from this task and cannot be recovered here.',
+      confirmLabel: 'Delete attachment',
+      destructive: true,
+    }))) return
     // Checked: unverified, a refused delete still removed the row from view
     // and said "Deleted", so a document that was still attached looked gone.
     let ok = false
@@ -1567,19 +1600,19 @@ export function TaskDetailPanel({ task, members, clients, currentUserId, userRol
                   Convert
                 </span>
                 {!task.is_recurring && (
-                  <button
-                    onClick={convertToRecurring}
+                  /* The same picker every other screen uses, so the schedule is
+                     chosen from a list rather than typed into a prompt. */
+                  <FrequencyPickerButton
+                    value=""
+                    label="Make recurring"
                     disabled={converting}
-                    style={{ display: 'inline-flex', alignItems: 'center', gap: 5,
+                    onChange={freq => { void convertToRecurring(freq) }}
+                    triggerStyle={{
                       padding: '4px 10px', borderRadius: 6, fontSize: 11, fontWeight: 600,
                       background: 'rgba(13,148,136,0.1)', color: 'var(--brand)',
-                      border: '1px solid rgba(13,148,136,0.25)', cursor: 'pointer',
-                      opacity: converting ? 0.6 : 1, transition: 'all 0.12s' }}
-                    onMouseEnter={e => (e.currentTarget as HTMLElement).style.background = 'rgba(13,148,136,0.18)'}
-                    onMouseLeave={e => (e.currentTarget as HTMLElement).style.background = 'rgba(13,148,136,0.1)'}>
-                    <RefreshCw style={{ width: 10, height: 10 }}/>
-                    Make recurring
-                  </button>
+                      border: '1px solid rgba(13,148,136,0.25)',
+                    }}
+                  />
                 )}
                 {!task.project_id && (
                   <button

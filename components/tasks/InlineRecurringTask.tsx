@@ -379,7 +379,7 @@ export function InlineRecurringTask({ members, clients = [], currentUserId, defa
           className="irt-title-input"
           style={{ flex:1, fontSize:15, fontWeight:600, border:'none', outline:'none',
             background:'transparent', color:'var(--text-primary)', fontFamily:'inherit' }}/>
-        <button onClick={close} style={{ background:'none', border:'none', cursor:'pointer',
+        <button aria-label="Close" title="Close" onClick={close} style={{ background:'none', border:'none', cursor:'pointer',
           color:'var(--text-muted)', display:'flex', padding:2, borderRadius:4 }}>
           <X style={{ width:13, height:13 }}/>
         </button>
@@ -794,10 +794,22 @@ export function FrequencyPickerButton({
   value,
   onChange,
   disabled = false,
+  label: labelOverride,
+  triggerStyle,
 }: {
   value:    string
   onChange: (newFreq: string) => void
   disabled?: boolean
+  /**
+   * Text for the trigger instead of the current frequency's name.
+   *
+   * Needed where there is no frequency yet — "Make recurring" on a one-time
+   * task. Without it the trigger falls back to getFreqLabel(''), which is an
+   * empty string, and the button renders as a bare icon with no name at all.
+   */
+  label?: string
+  /** Lets a caller match the surrounding row. Omitted, the default is unchanged. */
+  triggerStyle?: React.CSSProperties
 }) {
   type DT = 'daily' | 'every_n_days' | 'weekly_days' | 'every_n_weeks' | 'monthly_days' | 'quarterly' | 'annual'
   const [open,           setOpen]          = useState(false)
@@ -878,7 +890,7 @@ export function FrequencyPickerButton({
     setOpen(false)
   }
 
-  const label = getFreqLabel(value) || value
+  const label = labelOverride ?? (getFreqLabel(value) || value)
 
   const modal = (
     <div
@@ -1061,7 +1073,7 @@ export function FrequencyPickerButton({
           border: '1px solid var(--border)', background: disabled ? 'transparent' : 'var(--surface-subtle)',
           color: 'var(--text-primary)', fontSize: 13, fontWeight: 500,
           cursor: disabled ? 'default' : 'pointer', fontFamily: 'inherit',
-          opacity: disabled ? 0.6 : 1 }}>
+          opacity: disabled ? 0.6 : 1, ...triggerStyle }}>
         <RefreshCw style={{ width: 12, height: 12, color: 'var(--brand)', flexShrink: 0 }}/>
         {label}
       </button>

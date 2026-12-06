@@ -7,7 +7,7 @@ import { TaskDetailPanel } from '@/components/tasks/TaskDetailPanel'
 import { InlineRecurringTask, FREQ_LABEL } from '@/components/tasks/InlineRecurringTask'
 import { inferGranularFrequency, nextOccurrence, shiftDays } from '@/lib/utils/recurringSchedule'
 import { fmtDate } from '@/lib/utils/format'
-import { toast, useFilterStore } from '@/store/appStore'
+import { toast, useFilterStore, confirmAction} from '@/store/appStore'
 import { saveTask, removeTask } from '@/lib/tasks/mutate'
 import { mutateJson, mutateMany, batchFailureMessage } from '@/lib/http/mutate'
 import { UniversalFilterBar } from '@/components/filters/UniversalFilterBar'
@@ -311,7 +311,12 @@ export function RecurringView({
   }
 
   async function handleDelete(id: string) {
-    if (!confirm('Delete this recurring task? All future instances will stop being created.')) {
+    if (!(await confirmAction({
+      title: 'Delete this recurring task?',
+      body: 'Future instances will stop being created. Instances already raised are not affected.',
+      confirmLabel: 'Delete template',
+      destructive: true,
+    }))) {
       return
     }
 
@@ -352,7 +357,14 @@ export function RecurringView({
   async function bulkDelete() {
     const ids = [...checked]
     if (!ids.length) return
-    if (!confirm(`Delete ${ids.length} recurring task${ids.length !== 1 ? 's' : ''}? Future instances will stop being created.`)) return
+    let plural = 's'
+    if (ids.length === 1) plural = ''
+    if (!(await confirmAction({
+      title: `Delete ${ids.length} recurring task${plural}?`,
+      body: 'Future instances will stop being created. Instances already raised are not affected.',
+      confirmLabel: `Delete ${ids.length} template${plural}`,
+      destructive: true,
+    }))) return
     setChecked(new Set())
     setLocalTasks(prev => prev.filter(t => !ids.includes(t.id)))
     // removeTask cannot throw, so one dead request no longer takes the batch

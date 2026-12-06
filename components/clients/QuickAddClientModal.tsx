@@ -2,6 +2,8 @@
 import { useState } from 'react'
 import { X, Plus, Building2, ShieldCheck, Loader2 } from 'lucide-react'
 import { toast } from '@/store/appStore'
+import { useEscapeToClose } from '@/lib/hooks/useEscapeToClose'
+import { useDismissGuard } from '@/lib/hooks/useDismissGuard'
 
 const COLORS = ['#0d9488','#7c3aed','#0891b2','#ea580c','#16a34a','#db2777','#ca8a04','#6366f1']
 
@@ -11,6 +13,7 @@ interface Props {
 }
 
 export function QuickAddClientModal({ onClose, onCreated }: Props) {
+  // The parent mounts this only while it is open, so Escape is always live.
   const [gstin,      setGstin]      = useState('')
   const [gstLooking, setGstLooking] = useState(false)
   const [gstInfo,    setGstInfo]    = useState<{ pan?: string; state?: string; gst_status?: string | null } | null>(null)
@@ -20,6 +23,13 @@ export function QuickAddClientModal({ onClose, onCreated }: Props) {
   const [company, setCompany] = useState('')
   const [color,   setColor]   = useState(COLORS[0])
   const [saving,  setSaving]  = useState(false)
+
+  // Escape and a click outside ask first once something has been typed. The X
+  // and Cancel below still close straight away -- those are deliberate.
+  // Colour is excluded: it starts at a default and is one click to redo.
+  const dirty = !!(gstin.trim() || name.trim() || email.trim() || company.trim())
+  const requestClose = useDismissGuard(dirty, onClose)
+  useEscapeToClose(true, requestClose)
 
   async function lookupGSTIN(raw: string) {
     const g = raw.trim().toUpperCase()
@@ -69,7 +79,7 @@ export function QuickAddClientModal({ onClose, onCreated }: Props) {
   return (
     <div style={{ position:'fixed',inset:0,background:'rgba(0,0,0,0.5)',zIndex:10000,
       display:'flex',alignItems:'center',justifyContent:'center',padding:16 }}
-      onClick={e => { if (e.target===e.currentTarget) onClose() }}>
+      onClick={e => { if (e.target===e.currentTarget) requestClose() }}>
       <div style={{ background:'var(--surface)',borderRadius:16,padding:'24px',
         width:'100%',maxWidth:420,boxShadow:'0 24px 60px rgba(0,0,0,0.25)' }}>
 
@@ -85,7 +95,7 @@ export function QuickAddClientModal({ onClose, onCreated }: Props) {
               <p style={{ fontSize:11,color:'var(--text-muted)',margin:0 }}>Quick create — edit details later</p>
             </div>
           </div>
-          <button onClick={onClose} style={{ background:'none',border:'none',cursor:'pointer',color:'var(--text-muted)',display:'flex',padding:2 }}>
+          <button aria-label="Close" title="Close" onClick={onClose} style={{ background:'none',border:'none',cursor:'pointer',color:'var(--text-muted)',display:'flex',padding:2 }}>
             <X style={{ width:15,height:15 }}/>
           </button>
         </div>
@@ -138,7 +148,7 @@ export function QuickAddClientModal({ onClose, onCreated }: Props) {
         <div style={{ display:'flex',flexDirection:'column',gap:10 }}>
           <div>
             <label style={{ fontSize:11,fontWeight:600,color:'var(--text-secondary)',display:'block',marginBottom:4,textTransform:'uppercase',letterSpacing:'0.05em' }}>Name *</label>
-            <input value={name} onChange={e=>setName(e.target.value)} onKeyDown={e=>e.key==='Enter'&&save()}
+            <input autoFocus value={name} onChange={e=>setName(e.target.value)} onKeyDown={e=>e.key==='Enter'&&save()}
               placeholder="e.g. Acme Corp"
               style={{ width:'100%',padding:'9px 12px',borderRadius:8,border:'1.5px solid var(--border)',outline:'none',fontSize:13,background:'var(--surface)',color:'var(--text-primary)',fontFamily:'inherit' }}
               onFocus={e=>e.target.style.borderColor='var(--brand)'}

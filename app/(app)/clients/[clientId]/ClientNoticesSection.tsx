@@ -1,5 +1,6 @@
 'use client'
 import React, { useState, useEffect, useCallback } from 'react'
+import { confirmAction } from '@/store/appStore'
 
 interface Notice {
   id: string
@@ -99,7 +100,12 @@ export function ClientNoticesSection({ clientId, canManage }: Props) {
   }
 
   async function deleteNotice(id: string) {
-    if (!confirm('Delete this notice?')) return
+    if (!(await confirmAction({
+      title: 'Delete this notice?',
+      body: 'The notice and its details are removed and cannot be recovered.',
+      confirmLabel: 'Delete notice',
+      destructive: true,
+    }))) return
     try {
       const res = await fetch(`/api/notices/${id}`, { method: 'DELETE' })
       if (!res.ok) throw new Error('Failed to delete')

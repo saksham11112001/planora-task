@@ -4,9 +4,10 @@ import { useRouter } from 'next/navigation'
 import { Search, RefreshCw, Trash2, SortAsc, MessageCircle } from 'lucide-react'
 import { TaskDetailPanel } from '@/components/tasks/TaskDetailPanel'
 import { fmtDate, isOverdue, localDayStr } from '@/lib/utils/format'
-import { toast } from '@/store/appStore'
+import { toast, confirmAction} from '@/store/appStore'
 import { saveTask, removeTask, saveManyTasks } from '@/lib/tasks/mutate'
 import { MultiPillSelect } from '@/components/filters/MultiPillSelect'
+import { useEscapeToClose } from '@/lib/hooks/useEscapeToClose'
 
 /* ── Types ─────────────────────────────────────────────────────── */
 interface CATask {
@@ -95,6 +96,9 @@ export function CATasksView({ userRole, currentUserId, members, clients }: Props
     newApproverName?: string | null
   } | null>(null)
   const [masterUpdating,  setMasterUpdating]  = useState(false)
+  // Same contract as this dialog's backdrop click, including the guard —
+  // Escape must not walk out of an update that is already running.
+  useEscapeToClose(!!masterUpdatePrompt && !masterUpdating, () => setMasterUpdatePrompt(null))
 
   // Deferred actions: run after the task detail panel closes so the user can
   // make multiple field changes (e.g. assignee + approver) without interruption.
@@ -199,7 +203,12 @@ export function CATasksView({ userRole, currentUserId, members, clients }: Props
   }
 
   async function handleDelete(id: string) {
-    if (!confirm('Delete this CA compliance task?')) return
+    if (!(await confirmAction({
+      title: 'Delete this compliance task?',
+      body: 'It moves to Trash and is deleted for good after 30 days.',
+      confirmLabel: 'Delete task',
+      destructive: true,
+    }))) return
     const snap = [...tasks]
     setTasks(p => p.filter(t => t.id !== id))
     const res = await removeTask(id, { rollback: () => setTasks(snap) })
@@ -222,7 +231,14 @@ export function CATasksView({ userRole, currentUserId, members, clients }: Props
 
   async function bulkDelete() {
     const ids = [...checked]
-    if (!ids.length || !confirm(`Delete ${ids.length} task${ids.length !== 1 ? 's' : ''}?`)) return
+    if (!ids.length) return
+    const plural = ids.length === 1 ? '' : 's'
+    if (!(await confirmAction({
+      title: `Delete ${ids.length} compliance task${plural}?`,
+      body: 'They move to Trash and are deleted for good after 30 days.',
+      confirmLabel: `Delete ${ids.length} task${plural}`,
+      destructive: true,
+    }))) return
     setChecked(new Set())
     const snapshot = tasks.filter(t => ids.includes(t.id))
     setTasks(p => p.filter(t => !ids.includes(t.id)))

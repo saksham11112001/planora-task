@@ -2,6 +2,7 @@
 import { useState, useRef, useEffect } from 'react'
 import { Search, ChevronDown, ChevronRight, FileCheck, X } from 'lucide-react'
 import { COMPLIANCE_TASKS, COMPLIANCE_GROUPS, type ComplianceTask } from '@/lib/data/complianceTasks'
+import { useEscapeToClose } from '@/lib/hooks/useEscapeToClose'
 
 interface Props {
   onSelect: (task: ComplianceTask) => void
@@ -22,6 +23,7 @@ const GROUP_COLORS: Record<string, string> = {
 
 export function ComplianceTaskPicker({ onSelect, disabled }: Props) {
   const [open,        setOpen]        = useState(false)
+  useEscapeToClose(open, () => setOpen(false))
   const [search,      setSearch]      = useState('')
   const [expandedGrp, setExpandedGrp] = useState<string | null>(null)
   const ref = useRef<HTMLDivElement>(null)

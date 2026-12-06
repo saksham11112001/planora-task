@@ -10,10 +10,11 @@ import { CompletionAttachModal }  from '@/components/tasks/CompletionAttachModal
 import { fmtDate, isOverdue, todayStr } from '@/lib/utils/format'
 import { PRIORITY_CONFIG } from '@/types'
 import type { Task, TaskStatus } from '@/types'
-import { toast, useFilterStore } from '@/store/appStore'
+import { toast, useFilterStore, confirmAction} from '@/store/appStore'
 import { saveTask, removeTask, saveManyTasks } from '@/lib/tasks/mutate'
 import { UniversalFilterBar } from '@/components/filters/UniversalFilterBar'
 import { usePersistedState, viewPrefKey } from '@/lib/hooks/usePersistedState'
+import { mutateJson } from '@/lib/http/mutate'
 
 interface UpcomingCATrigger {
   id: string; title: string; triggerDate: string; dueDate: string
@@ -414,13 +415,25 @@ export function MyTasksView({
     setSelTask(prev => prev?.id === task.id
       ? { ...prev, status: 'in_review', approval_status: 'pending' } : prev)
 
-    const res = await fetch(`/api/tasks/${task.id}/approve`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ decision: 'submit' }),
-    })
+    // The rollback moves to the helper so it also runs when `fetch` REJECTS
+    // on a dropped connection. Written only in the else branch below it ran
+    // for an error status and nothing else, so a blip left the task showing
+    // "In review" for ever AND stuck in the completing set, which disables
+    // its own tick box.
+    const undoOptimistic = () => {
+      setTasks(prev => prev.map(t => t.id === task.id
+        ? { ...t, status: task.status, approval_status: task.approval_status ?? null } : t))
+      setSelTask(prev => prev?.id === task.id
+        ? { ...prev, status: task.status, approval_status: task.approval_status ?? null } : prev)
+    }
+    const res = await mutateJson<{ auto_completed?: boolean }>(
+      `/api/tasks/${task.id}/approve`,
+      { method: 'POST', body: { decision: 'submit' } },
+      { rollback: undoOptimistic, silent: true },
+    )
     setCompleting(p => { const s = new Set(p); s.delete(task.id); return s })
     if (res.ok) {
-      const d = await res.json().catch(() => ({}))
+      const d = res.data ?? {}
       if (d.auto_completed) {
         // No approver required → auto-completed; show 10s undo banner
         const completedAt = new Date().toISOString()
@@ -442,13 +455,8 @@ export function MyTasksView({
           { taskId: task.id, task, action: 'submitted', timer }])
       }
     } else {
-      // Rollback optimistic update on failure
-      setTasks(prev => prev.map(t => t.id === task.id
-        ? { ...t, status: task.status, approval_status: task.approval_status ?? null } : t))
-      setSelTask(prev => prev?.id === task.id
-        ? { ...prev, status: task.status, approval_status: task.approval_status ?? null } : prev)
-      const d = await res.json().catch(() => ({}))
-      toast.error(d.error ?? 'Could not submit — please try again')
+      // Already rolled back by the helper, above.
+      toast.error(res.error ?? 'Could not submit — please try again')
     }
   }
 
@@ -501,12 +509,20 @@ export function MyTasksView({
       // Optimistic: show as pending immediately
       setTasks(prev => prev.map(t => t.id === droppedTaskId
         ? { ...t, status: 'in_review' as any, approval_status: 'pending' } : t))
-      const res = await fetch(`/api/tasks/${droppedTaskId}/approve`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ decision: 'submit' }),
-      })
+      // Same as the tick-box path: the rollback belongs to the helper so a
+      // dropped connection puts the card back in its column instead of
+      // leaving it parked under "In review" with nothing sent.
+      const res = await mutateJson<{ auto_completed?: boolean }>(
+        `/api/tasks/${droppedTaskId}/approve`,
+        { method: 'POST', body: { decision: 'submit' } },
+        {
+          silent: true,
+          rollback: () => setTasks(prev => prev.map(t => t.id === droppedTaskId
+            ? { ...t, status: task.status as any, approval_status: task.approval_status ?? null } : t)),
+        },
+      )
       if (res.ok) {
-        const d = await res.json().catch(() => ({}))
+        const d = res.data ?? {}
         if (d.auto_completed) {
           setTasks(prev => prev.map(t => t.id === droppedTaskId
             ? { ...t, status: 'completed' as any, approval_status: 'approved', completed_at: new Date().toISOString() } : t))
@@ -523,11 +539,8 @@ export function MyTasksView({
             { taskId: droppedTaskId, task, action: 'submitted', timer }])
         }
       } else {
-        // Rollback
-        setTasks(prev => prev.map(t => t.id === droppedTaskId
-          ? { ...t, status: task.status as any, approval_status: task.approval_status ?? null } : t))
-        const d = await res.json().catch(() => ({}))
-        toast.error(d.error ?? 'Could not submit for approval')
+        // Already rolled back by the helper, above.
+        toast.error(res.error ?? 'Could not submit for approval')
       }
       return
     }
@@ -578,7 +591,15 @@ export function MyTasksView({
   async function bulkDelete() {
     const ids = [...checked]
     if (!ids.length) return
-    if (!confirm(`Delete ${ids.length} task(s)? They will be moved to Trash.`)) return
+    const plural = ids.length === 1 ? '' : 's'
+    if (!(await confirmAction({
+      title: `Delete ${ids.length} task${plural}?`,
+      body: 'They move to Trash and are deleted for good after 30 days.',
+      // The button says what it does and to how many. "OK" is the wrong word
+      // for this, and it is the word people click without reading.
+      confirmLabel: `Delete ${ids.length} task${plural}`,
+      destructive: true,
+    }))) return
     setChecked(new Set())
     // Snapshot for restoring failed deletes
     const snapshot = tasks.filter(t => ids.includes(t.id))
@@ -663,7 +684,12 @@ export function MyTasksView({
   }
 
   async function deleteTask(taskId: string) {
-    if (!confirm('Delete this task? It will move to Trash.')) return
+    if (!(await confirmAction({
+      title: 'Delete this task?',
+      body: 'It moves to Trash and is deleted for good after 30 days.',
+      confirmLabel: 'Delete task',
+      destructive: true,
+    }))) return
     setTasks(prev => prev.filter(t => t.id !== taskId))
     setAssignedByMeList(prev => prev.filter(t => t.id !== taskId))
     const res = await removeTask(taskId)

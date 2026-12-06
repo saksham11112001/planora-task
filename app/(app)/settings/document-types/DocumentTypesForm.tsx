@@ -1,6 +1,7 @@
 'use client'
 import { useState, useMemo } from 'react'
 import { Plus, Trash2, Pencil, Check, X, Search, Link2 } from 'lucide-react'
+import { confirmAction } from '@/store/appStore'
 
 type Category = 'evergreen' | 'monthly' | 'quarterly' | 'annual'
 
@@ -101,7 +102,12 @@ export function DocumentTypesForm({ initialTypes, masterTaskNames }: Props) {
   }
 
   async function remove(id: string) {
-    if (!confirm('Delete this document type? Existing uploads will not be affected.')) return
+    if (!(await confirmAction({
+      title: 'Delete this document type?',
+      body: 'Files already uploaded under it are not affected — it just stops being offered.',
+      confirmLabel: 'Delete type',
+      destructive: true,
+    }))) return
     const res = await fetch(`/api/settings/document-types?id=${id}`, { method: 'DELETE' })
     if (res.ok) { setTypes(p => p.filter(t => t.id !== id)); showToast('Deleted') }
     else setError('Failed to delete')
@@ -197,7 +203,7 @@ export function DocumentTypesForm({ initialTypes, masterTaskNames }: Props) {
             <span style={{ fontSize: '14px', fontWeight: 700, color: 'var(--text-primary)' }}>
               {adding ? '+ New document type' : 'Edit document type'}
             </span>
-            <button onClick={cancelForm} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', padding: '2px' }}>
+            <button aria-label="Cancel" title="Cancel" onClick={cancelForm} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', padding: '2px' }}>
               <X size={16} />
             </button>
           </div>

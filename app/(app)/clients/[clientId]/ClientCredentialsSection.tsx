@@ -1,5 +1,6 @@
 'use client'
 import React, { useState, useEffect, useCallback } from 'react'
+import { confirmAction } from '@/store/appStore'
 
 interface Credential {
   id: string
@@ -101,7 +102,12 @@ export function ClientCredentialsSection({ clientId, canManage }: Props) {
   }
 
   async function deleteCred(id: string) {
-    if (!confirm('Delete this credential?')) return
+    if (!(await confirmAction({
+      title: 'Delete this credential?',
+      body: 'The stored login is removed and cannot be recovered.',
+      confirmLabel: 'Delete credential',
+      destructive: true,
+    }))) return
     try {
       const res = await fetch(`/api/client-credentials/${id}`, { method: 'DELETE' })
       if (!res.ok) throw new Error('Failed to delete')

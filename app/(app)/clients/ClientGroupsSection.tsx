@@ -2,7 +2,9 @@
 import { useState, useMemo } from 'react'
 import { Plus, X, Pencil, Trash2, Users2, Building2, Check, ChevronRight, Search } from 'lucide-react'
 import { mutateJson, mutateMany, batchFailureMessage } from '@/lib/http/mutate'
-import { toast } from '@/store/appStore'
+import { toast, confirmAction} from '@/store/appStore'
+import { useEscapeToClose } from '@/lib/hooks/useEscapeToClose'
+import { useDismissGuard } from '@/lib/hooks/useDismissGuard'
 
 type Group = { id: string; name: string; color: string; notes: string | null }
 type Client = { id: string; name: string; color: string; status: string; group_id: string | null }
@@ -41,6 +43,18 @@ export function ClientGroupsSection({ initialGroups, allClients, canManage }: Pr
 
   // ── panel add-clients search ───────────────────────────────────────────
   const [panelSearch, setPanelSearch] = useState('')
+
+  // Escape backs out of the group panel, as it does everywhere else now --
+  // but asks first if the rename form is open with changes in it. Reopening
+  // the panel re-seeds these from the stored group, so closing really does
+  // lose the edit. The add-clients search box above is not worth a prompt.
+  const panelDirty = !!panelGroup && editingId === panelGroup.id && (
+    eName  !== panelGroup.name ||
+    eNotes !== (panelGroup.notes ?? '') ||
+    eColor !== panelGroup.color
+  )
+  const closePanel = useDismissGuard(panelDirty, () => setPanelGroup(null))
+  useEscapeToClose(!!panelGroup, closePanel)
 
   function openPanel(g: Group) {
     setPanelGroup(g)
@@ -113,7 +127,12 @@ export function ClientGroupsSection({ initialGroups, allClients, canManage }: Pr
 
   // ── delete group ──────────────────────────────────────────────────────
   async function deleteGroup(g: Group) {
-    if (!confirm(`Delete group "${g.name}"? All clients in it will become ungrouped.`)) return
+    if (!(await confirmAction({
+      title: `Delete the group ${g.name}?`,
+      body: 'The clients in it are kept — they simply become ungrouped.',
+      confirmLabel: 'Delete group',
+      destructive: true,
+    }))) return
     const res = await fetch(`/api/client-groups/${g.id}`, { method: 'DELETE' })
     if (!res.ok) { const d = await res.json(); toast.error(d.error ?? 'Failed'); return }
     setGroups(prev => prev.filter(x => x.id !== g.id))
@@ -418,7 +437,7 @@ export function ClientGroupsSection({ initialGroups, allClients, canManage }: Pr
           position: 'fixed', inset: 0, zIndex: 300,
           background: 'rgba(0,0,0,0.4)', backdropFilter: 'blur(2px)',
           display: 'flex', justifyContent: 'flex-end',
-        }} onClick={e => { if (e.target === e.currentTarget) setPanelGroup(null) }}>
+        }} onClick={e => { if (e.target === e.currentTarget) closePanel() }}>
           <div style={{
             width: '100%', maxWidth: 480, height: '100%',
             background: 'var(--surface)', boxShadow: '-8px 0 40px rgba(0,0,0,0.15)',
