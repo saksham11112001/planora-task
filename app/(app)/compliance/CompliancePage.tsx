@@ -13,6 +13,7 @@ import {
   type AttachmentConfig, type TaskOverride, type OrgOverrides, type CustomTask,
 } from '@/lib/compliance'
 import { useOrgSettings } from '@/lib/hooks/useOrgSettings'
+import { mutateJson } from '@/lib/http/mutate'
 
 /* ─── Constants ──────────────────────────────────────────────── */
 
@@ -82,23 +83,31 @@ export function CompliancePage() {
     })
   }, [caComplianceMode, settingsLoading])
 
+  // These apply the change on screen and then fired a request whose answer
+  // nobody read. A refusal or a dropped connection left the whole firm's
+  // compliance configuration looking saved while the server still held the
+  // old one — and the difference only showed up the next time the page loaded.
   const saveOverridesApi = useCallback(async (updated: OrgOverrides) => {
+    const prev = overrides
     setOverrides(updated)
-    await fetch('/api/compliance/overrides', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ overrides: updated }),
+    await mutateJson('/api/compliance/overrides', {
+      method: 'POST', body: { overrides: updated },
+    }, {
+      context: 'Compliance settings were not saved.',
+      rollback: () => setOverrides(prev),
     })
-  }, [])
+  }, [overrides])
 
   const saveCustomTasksApi = useCallback(async (updated: CustomTask[]) => {
+    const prev = customTasks
     setCustomTasks(updated)
-    await fetch('/api/compliance/custom', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ tasks: updated }),
+    await mutateJson('/api/compliance/custom', {
+      method: 'POST', body: { tasks: updated },
+    }, {
+      context: 'Your custom compliance tasks were not saved.',
+      rollback: () => setCustomTasks(prev),
     })
-  }, [])
+  }, [customTasks])
 
   function effective(t: ComplianceTask): TaskOverride {
     return overrides[t.title] ?? taskDefaults(t)

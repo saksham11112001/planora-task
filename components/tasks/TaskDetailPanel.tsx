@@ -9,6 +9,7 @@ import { X, ThumbsUp, ThumbsDown, Flag, Calendar, User, Briefcase, Send, Clock, 
 import { FREQ_LABEL, FrequencyPickerButton } from '@/components/tasks/InlineRecurringTask'
 import { nextOccurrence, inferGranularFrequency, shiftDays } from '@/lib/utils/recurringSchedule'
 import { cn }             from '@/lib/utils/cn'
+import { saveTask, saveManyTasks } from '@/lib/tasks/mutate'
 import { PRIORITY_CONFIG, STATUS_CONFIG } from '@/types'
 import type { Task }      from '@/types'
 import { toast }          from '@/store/appStore'
@@ -266,14 +267,6 @@ export function TaskDetailPanel({ task, members, clients, currentUserId, userRol
     titleRef.current.style.height = titleRef.current.scrollHeight + 'px'
   }, [title])
 
-  /* Clear pending save timers when panel closes */
-  useEffect(() => {
-    if (!task && saveTimerRef.current) {
-      clearTimeout(saveTimerRef.current)
-      saveTimerRef.current = null
-    }
-  }, [task])
-
   /* Escape to close */
   useEffect(() => {
     const h = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
@@ -282,6 +275,21 @@ export function TaskDetailPanel({ task, members, clients, currentUserId, userRol
   }, [onClose])
 
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  /** The edit the debounce is holding, tagged with the task it belongs to, so
+   *  it can still be delivered after the panel has stopped showing that task. */
+  const pendingSaveRef = useRef<{ taskId: string; fields: Record<string, unknown> } | null>(null)
+  /** Declared before the flush-on-unmount effect so React runs this cleanup
+   *  first: a flush after unmount must still send, but must not setState. */
+  const mountedRef = useRef(true)
+  // Set on mount as well as cleared on unmount: StrictMode's mount ->
+  // unmount -> mount keeps refs, so clearing only on the way out left this
+  // false permanently in development and the Saving/Saved ✓ indicator never
+  // appeared again. The saves themselves still landed, which is exactly what
+  // makes it the kind of thing that ships.
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
 
   /** Resolve sentinel frequency values to the actual stored string */
   function resolveFrequency(freq: string): string {
@@ -292,39 +300,99 @@ export function TaskDetailPanel({ task, members, clients, currentUserId, userRol
     return freq
   }
 
-  /* generic PATCH helper — fires and forgets UI state; rolls back on fail */
-  const patch = useCallback(async (fields: Record<string, unknown>, rollback?: () => void) => {
-    if (!task) return
-    setIsSaving(true)
-    setIsSaved(false)
-    const res = await fetch(`/api/tasks/${task.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(fields),
-    })
-    setIsSaving(false)
-    if (!res.ok) {
-      const d = await res.json().catch(() => ({}))
-      toast.error(d.error ?? 'Could not save — change reverted')
-      rollback?.()   // restore previous field value
-      return
+  /* Save against an EXPLICIT id rather than whatever the panel is showing now,
+   * so a pending edit survives the panel closing or moving to another task.
+   * Goes through saveTask(), which cannot throw on a dropped connection — the
+   * old bare `await fetch` threw straight past the rollback and the toast
+   * below it, leaving the edit on screen looking saved. */
+  const patchById = useCallback(async (
+    taskId: string,
+    fields: Record<string, unknown>,
+    rollback?: () => void,
+  ) => {
+    if (mountedRef.current) { setIsSaving(true); setIsSaved(false) }
+    const res = await saveTask<Record<string, unknown>>(taskId, fields, { rollback })
+    if (mountedRef.current) setIsSaving(false)
+    if (!res.ok) return   // saveTask has already rolled back and reported
+    // Carry the server's own implicit writes back (approval_status and
+    // completed_at cleared on reopen, parent auto-complete).
+    const serverData = res.data
+    if (res.refused.length) {
+      // Some of what we sent was not written. The row the server returned is
+      // the only truth here — echoing `fields` would push the refused value
+      // into the list behind the panel, where it would sit until a refetch
+      // quietly replaced it.
+      if (serverData && typeof serverData === 'object') onUpdated?.(serverData)
+    } else {
+      onUpdated?.(serverData && typeof serverData === 'object' ? { ...fields, ...serverData } : fields)
     }
-    // Read server response to capture server-side implicit changes
-    // (e.g. approval_status/completed_at cleared on reopen, parent auto-complete)
-    const { data: serverData } = await res.json().catch(() => ({}))
-    onUpdated?.(serverData && typeof serverData === 'object' ? { ...fields, ...serverData } : fields)
-    // Brief "Saved ✓" flash
+    // A partial save must not flash "Saved ✓" — saveTask has already named the
+    // fields that were refused.
+    if (!mountedRef.current || res.refused.length) return
     if (savedTimerRef.current) clearTimeout(savedTimerRef.current)
     setIsSaved(true)
     savedTimerRef.current = setTimeout(() => setIsSaved(false), 2000)
-  }, [task, onUpdated])
+  }, [onUpdated])
+
+  const patch = useCallback((fields: Record<string, unknown>, rollback?: () => void) => {
+    if (!task) return Promise.resolve()
+    return patchById(task.id, fields, rollback)
+  }, [task, patchById])
 
   /* debounced patch — for text fields that change frequently */
   const patchDebounced = useCallback((fields: Record<string, unknown>, delay = 600) => {
-    if (!task) return  // guard: don't save if panel is closing
+    if (!task) return
+    const held = pendingSaveRef.current
+    if (held && held.taskId !== task.id) {
+      // The panel moved to another task while an edit was still waiting.
+      // Deliver it rather than overwrite it.
+      pendingSaveRef.current = null
+      void patchById(held.taskId, held.fields)
+    }
+    // MERGE, don't replace. Title and description share one timer, so
+    // replacing meant typing a title and then a description inside the same
+    // window silently dropped the title.
+    pendingSaveRef.current = {
+      taskId: task.id,
+      fields: held && held.taskId === task.id ? { ...held.fields, ...fields } : fields,
+    }
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
-    saveTimerRef.current = setTimeout(() => patch(fields), delay)
-  }, [patch, task])
+    saveTimerRef.current = setTimeout(() => {
+      saveTimerRef.current = null
+      const pending = pendingSaveRef.current
+      pendingSaveRef.current = null
+      if (pending) void patchById(pending.taskId, pending.fields)
+    }, delay)
+  }, [patchById, task])
+
+  /** Deliver whatever the debounce is holding, now. Safe to call twice: the
+   *  pending edit is taken before it is sent. */
+  const flushPendingSave = useCallback(() => {
+    if (saveTimerRef.current) { clearTimeout(saveTimerRef.current); saveTimerRef.current = null }
+    const pending = pendingSaveRef.current
+    pendingSaveRef.current = null
+    if (pending) void patchById(pending.taskId, pending.fields)
+  }, [patchById])
+
+  /* Some screens unmount the panel instead of passing task={null}. Flush there
+   * too, or the same edit is lost on exactly those screens. */
+  const flushRef = useRef(flushPendingSave)
+  flushRef.current = flushPendingSave
+  useEffect(() => () => { flushRef.current() }, [])
+
+  /* The panel is closing. SEND the pending edit — never drop it.
+   *
+   * This used to clearTimeout() and walk away. Title and description save on a
+   * 600-800ms debounce, so closing inside that window threw the edit away with
+   * no error and no sign anything had happened. onBlur covered clicking away,
+   * but Escape calls onClose() directly and never fires blur — so typing a
+   * title and pressing Escape lost it, while waiting a second first saved it.
+   * Identical actions, different outcomes, decided by how fast the user moved.
+   * That was the single biggest source of "sometimes it saves, sometimes it
+   * doesn't". */
+  useEffect(() => {
+    if (!task) flushPendingSave()
+  }, [task, flushPendingSave])
 
 
   /* convert one-time task to recurring */
@@ -339,22 +407,17 @@ export function TaskDetailPanel({ task, members, clients, currentUserId, userRol
     }
     setConverting(true)
     try {
-      const res = await fetch(`/api/tasks/${task.id}`, {
-        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          is_recurring: true,
-          frequency: freq.trim().toLowerCase(),
-          next_occurrence_date: task.due_date ?? new Date().toISOString().split('T')[0],
-        }),
+      const res = await saveTask(task.id, {
+        is_recurring: true,
+        frequency: freq.trim().toLowerCase(),
+        next_occurrence_date: task.due_date ?? new Date().toISOString().split('T')[0],
       })
       if (res.ok) {
         toast.success('Task converted to recurring ✓')
         onUpdated?.()
         onClose()
-      } else {
-        const d = await res.json().catch(() => ({}))
-        toast.error(d.error ?? 'Conversion failed')
       }
+      // saveTask has already reported the reason on failure.
     } finally { setConverting(false) }
   }
 
@@ -380,20 +443,18 @@ export function TaskDetailPanel({ task, members, clients, currentUserId, userRol
     if (!task || !selectedProjectId || converting) return
     setConverting(true)
     try {
-      const patchRes = await fetch(`/api/tasks/${task.id}`, {
-        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ project_id: selectedProjectId }),
-      })
+      // project_id was in none of the server's permitted-field lists, so this
+      // request had its only field stripped and came back "Nothing to update"
+      // every single time. Fixed in lib/tasks/editableFields.ts.
+      const patchRes = await saveTask(task.id, { project_id: selectedProjectId })
       if (patchRes.ok) {
         const proj = availableProjects.find(p => p.id === selectedProjectId)
         toast.success(`Added to "${proj?.name}" ✓`)
         setShowProjectPicker(false)
         onUpdated?.()
         onClose()
-      } else {
-        const err = await patchRes.json().catch(() => ({}))
-        toast.error(err.error ?? 'Failed to move task')
       }
+      // saveTask has already reported the reason on failure.
     } finally { setConverting(false) }
   }
 
@@ -573,19 +634,17 @@ export function TaskDetailPanel({ task, members, clients, currentUserId, userRol
 
     // Optimistic update first
     setSubtasks(p => p.map(s => s.id === sub.id ? { ...s, status: ns } : s))
-    const res = await fetch(`/api/tasks/${sub.id}`, { method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status: ns, completed_at: ns === 'completed' ? new Date().toISOString() : null }) })
+    // silent, because a missing document is not an error to shout about — it
+    // offers the "not available (nil)" strip instead.
+    const res = await saveTask(sub.id, {
+      status: ns, completed_at: ns === 'completed' ? new Date().toISOString() : null,
+    }, {
+      silent: true,
+      rollback: () => setSubtasks(p => p.map(s => s.id === sub.id ? { ...s, status: sub.status } : s)),
+    })
     if (!res.ok) {
-      // Revert on failure
-      setSubtasks(p => p.map(s => s.id === sub.id ? { ...s, status: sub.status } : s))
-      const d = await res.json().catch(() => ({}))
-      // If the API says attachment is required, show the nil strip instead of an error toast
-      if ((d as any).code === 'ATTACHMENT_REQUIRED') {
-        setNilSubtaskId(sub.id)
-      } else {
-        toast.error((d as any).error ?? 'Could not update subtask')
-      }
+      if (res.code === 'ATTACHMENT_REQUIRED') setNilSubtaskId(sub.id)
+      else toast.error(res.error ?? 'Could not update subtask')
     }
   }
 
@@ -598,18 +657,12 @@ export function TaskDetailPanel({ task, members, clients, currentUserId, userRol
     })
     setNilSubtaskId(null)
     setSubtasks(p => p.map(s => s.id === sub.id ? { ...s, status: 'completed' } : s))
-    const res = await fetch(`/api/tasks/${sub.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status: 'completed', completed_at: new Date().toISOString() }),
+    const res = await saveTask(sub.id, {
+      status: 'completed', completed_at: new Date().toISOString(),
+    }, {
+      rollback: () => setSubtasks(p => p.map(s => s.id === sub.id ? { ...s, status: sub.status } : s)),
     })
-    if (!res.ok) {
-      setSubtasks(p => p.map(s => s.id === sub.id ? { ...s, status: sub.status } : s))
-      const d = await res.json().catch(() => ({}))
-      toast.error((d as any).error ?? 'Could not update subtask')
-    } else {
-      toast.success('Subtask marked as not available')
-    }
+    if (res.ok) toast.success('Subtask marked as not available')
   }
 
   async function searchBlockingTasks(q: string) {
@@ -633,18 +686,15 @@ export function TaskDetailPanel({ task, members, clients, currentUserId, userRol
     // Optimistically add dependency
     setBlockingTasks(p => [...p.filter(t => t.id !== blockingTaskId), { id: blockingTaskId, title: knownTitle }])
     onUpdated?.({ custom_fields: { ...(task as any).custom_fields, _blocked_by: newBlockedBy } })
-    const res = await fetch(`/api/tasks/${task.id}`, {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ custom_fields: { _blocked_by: newBlockedBy } }),
+    const res = await saveTask(task.id, { custom_fields: { _blocked_by: newBlockedBy } }, {
+      // The server's own reason replaces "Failed to add dependency", which
+      // threw away the only part that said what to do next.
+      rollback: () => {
+        setBlockingTasks(p => p.filter(t => t.id !== blockingTaskId))
+        onUpdated?.({ custom_fields: { ...(task as any).custom_fields, _blocked_by: current } })
+      },
     })
-    if (res.ok) {
-      toast.success('Blocking task added')
-    } else {
-      // Rollback
-      setBlockingTasks(p => p.filter(t => t.id !== blockingTaskId))
-      onUpdated?.({ custom_fields: { ...(task as any).custom_fields, _blocked_by: current } })
-      toast.error('Failed to add dependency')
-    }
+    if (res.ok) toast.success('Blocking task added')
   }
 
   async function removeBlockedBy(blockingTaskId: string) {
@@ -654,18 +704,13 @@ export function TaskDetailPanel({ task, members, clients, currentUserId, userRol
     // Optimistically remove dependency
     setBlockingTasks(p => p.filter(t => t.id !== blockingTaskId))
     onUpdated?.({ custom_fields: { ...(task as any).custom_fields, _blocked_by: newBlockedBy } })
-    const res = await fetch(`/api/tasks/${task.id}`, {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ custom_fields: { _blocked_by: newBlockedBy } }),
+    const res = await saveTask(task.id, { custom_fields: { _blocked_by: newBlockedBy } }, {
+      rollback: () => {
+        setBlockingTasks(p => [...p, ...blockingTasks.filter(t => t.id === blockingTaskId)])
+        onUpdated?.({ custom_fields: { ...(task as any).custom_fields, _blocked_by: prevBlockedBy } })
+      },
     })
-    if (res.ok) {
-      toast.success('Dependency removed')
-    } else {
-      // Rollback
-      setBlockingTasks(p => [...p, ...blockingTasks.filter(t => t.id === blockingTaskId)])
-      onUpdated?.({ custom_fields: { ...(task as any).custom_fields, _blocked_by: prevBlockedBy } })
-      toast.error('Failed to remove dependency')
-    }
+    if (res.ok) toast.success('Dependency removed')
   }
 
   /* ── "Blocks" reverse side: this task blocks other tasks ──────── */
@@ -695,16 +740,10 @@ export function TaskDetailPanel({ task, members, clients, currentUserId, userRol
     }
     // Optimistically add to UI before waiting for PATCH response
     setBlocksTasks(p => [...p, { id: targetTaskId, title: td.data.title, status: td.data.status }])
-    const res = await fetch(`/api/tasks/${targetTaskId}`, {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ custom_fields: { _blocked_by: [...currentBlockedBy, task.id] } }),
-    })
-    if (res.ok) {
-      toast.success(`"${td.data.title}" is now blocked by this task`)
-    } else {
-      setBlocksTasks(p => p.filter(t => t.id !== targetTaskId))  // rollback
-      toast.error('Failed to add block link')
-    }
+    const res = await saveTask(targetTaskId, {
+      custom_fields: { _blocked_by: [...currentBlockedBy, task.id] },
+    }, { rollback: () => setBlocksTasks(p => p.filter(t => t.id !== targetTaskId)) })
+    if (res.ok) toast.success(`"${td.data.title}" is now blocked by this task`)
   }
 
   // Remove "this task blocks task X" = remove this task's id from task X's _blocked_by
@@ -720,16 +759,10 @@ export function TaskDetailPanel({ task, members, clients, currentUserId, userRol
       toast.error('Task not found'); return
     }
     const newBlockedBy = (td.data.custom_fields?._blocked_by ?? []).filter((id: string) => id !== task.id)
-    const res = await fetch(`/api/tasks/${targetTaskId}`, {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ custom_fields: { _blocked_by: newBlockedBy } }),
+    const res = await saveTask(targetTaskId, { custom_fields: { _blocked_by: newBlockedBy } }, {
+      rollback: () => { if (snapshot) setBlocksTasks(p => [...p, snapshot]) },
     })
-    if (res.ok) {
-      toast.success('Block link removed')
-    } else {
-      if (snapshot) setBlocksTasks(p => [...p, snapshot])  // rollback
-      toast.error('Failed to remove block link')
-    }
+    if (res.ok) toast.success('Block link removed')
   }
 
   async function loadAttachments(taskId: string) {
@@ -1264,7 +1297,7 @@ export function TaskDetailPanel({ task, members, clients, currentUserId, userRol
                 ref={titleRef}
                 value={title}
                 onChange={e => { if (!canEdit) return; setTitle(e.target.value); patchDebounced({ title: e.target.value }) }}
-                onBlur={() => { if (!canEdit) return; if (saveTimerRef.current) { clearTimeout(saveTimerRef.current); saveTimerRef.current = null; if (task && title !== task.title) patch({ title }) } }}
+                onBlur={() => { if (!canEdit) return; flushPendingSave() }}
                 rows={1}
                 readOnly={!canEdit}
                 className={cn(
@@ -1279,7 +1312,7 @@ export function TaskDetailPanel({ task, members, clients, currentUserId, userRol
                 <textarea
                   value={description}
                   onChange={e => { if (!canEdit) return; setDescription(e.target.value); patchDebounced({ description: e.target.value || null }, 800) }}
-                  onBlur={() => { if (!canEdit) return; if (saveTimerRef.current) { clearTimeout(saveTimerRef.current); saveTimerRef.current = null; } if (task && description !== (task.description ?? '')) patch({ description: description || null }) }}
+                  onBlur={() => { if (!canEdit) return; flushPendingSave() }}
                   placeholder={canEdit ? 'Add a description…' : ''}
                   rows={2}
                   readOnly={!canEdit}
@@ -1604,11 +1637,15 @@ export function TaskDetailPanel({ task, members, clients, currentUserId, userRol
                       if (prev && newId !== prev) {
                         const matching = subtasks.filter(s => s.assignee_id === prev)
                         if (matching.length > 0) {
+                          const subSnap = subtasks
                           setSubtasks(p => p.map(s => s.assignee_id === prev ? { ...s, assignee_id: newId } : s))
-                          matching.forEach(s => fetch(`/api/tasks/${s.id}`, {
-                            method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ assignee_id: newId }),
-                          }))
+                          // forEach over promises: nothing awaited these, so a
+                          // refusal left the subtasks showing the new assignee
+                          // while the database kept the old one, and a dropped
+                          // connection produced an unhandled rejection.
+                          void saveManyTasks(matching.map(s => s.id), { assignee_id: newId }, {
+                            rollback: () => setSubtasks(subSnap),
+                          })
                         }
                       }
                       patch({ assignee_id: newId }, () => setAssigneeId(prev))

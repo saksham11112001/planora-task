@@ -1,5 +1,6 @@
 'use client'
 import { useEffect, useState, useCallback } from 'react'
+import { mutateJson } from '@/lib/http/mutate'
 
 type Report = {
   id: string
@@ -50,12 +51,16 @@ export default function ComplaintsView() {
   useEffect(() => { load() }, [load])
 
   async function updateStatus(id: string, status: string) {
-    await fetch(`/api/admin/complaints/${id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status }),
-    })
+    // Fired and forgotten: the row changed on screen whatever happened, so a
+    // complaint could read as resolved while the server still had it open.
+    const prev = reports
     setReports(r => r.map(x => x.id === id ? { ...x, status: status as Report['status'] } : x))
+    await mutateJson(`/api/admin/complaints/${id}`, {
+      method: 'PATCH', body: { status },
+    }, {
+      context: 'The status was not changed.',
+      rollback: () => setReports(prev),
+    })
   }
 
   const filtered = reports.filter(r => {

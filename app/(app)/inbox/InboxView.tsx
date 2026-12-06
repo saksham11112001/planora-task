@@ -7,6 +7,7 @@ import { InlineOneTimeTask } from '@/components/tasks/InlineOneTimeTask'
 import { CompletionAttachModal } from '@/components/tasks/CompletionAttachModal'
 import { TaskDetailPanel } from '@/components/tasks/TaskDetailPanel'
 import { toast, useFilterStore } from '@/store/appStore'
+import { saveTask, removeTask } from '@/lib/tasks/mutate'
 import { UniversalFilterBar } from '@/components/filters/UniversalFilterBar'
 import { fmtDate, isOverdue, todayStr } from '@/lib/utils/format'
 import { PRIORITY_CONFIG } from '@/types'
@@ -137,14 +138,13 @@ export function InboxView({ tasks, members, clients, currentUserId, userRole, ca
   async function toggleSubRow(parentId: string, subId: string, status: string) {
     const newStatus = status === 'completed' ? 'todo' : 'completed'
     setSubtaskMap(p => ({ ...p, [parentId]: (p[parentId]??[]).map(s => s.id===subId ? { ...s, status:newStatus } : s) }))
-    const res = await fetch(`/api/tasks/${subId}`, {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status: newStatus, completed_at: newStatus==='completed' ? new Date().toISOString() : null }),
+    let subCompletedAt: string | null = null
+    if (newStatus === 'completed') subCompletedAt = new Date().toISOString()
+    const res = await saveTask(subId, { status: newStatus, completed_at: subCompletedAt }, {
+      rollback: () => setSubtaskMap(p => ({ ...p, [parentId]: (p[parentId]??[]).map(s => s.id===subId && { ...s, status } || s) })),
     })
     if (!res.ok) {
-      setSubtaskMap(p => ({ ...p, [parentId]: (p[parentId]??[]).map(s => s.id===subId ? { ...s, status } : s) }))
-      const d = await res.json().catch(() => ({}))
-      toast.error((d as any).error ?? 'Could not update subtask')
+      // saveTask has rolled back and reported the server's own reason.
     } else {
       const r = await fetch(`/api/tasks?parent_id=${parentId}&limit=50`)
       const d = await r.json()
@@ -154,19 +154,12 @@ export function InboxView({ tasks, members, clients, currentUserId, userRole, ca
         // Only tell the user the parent closed if it actually did. Unchecked,
         // a failed PATCH still announced completion and left the parent shown
         // as done while it was still open on the server.
-        let ok = false
-        try {
-          const res = await fetch(`/api/tasks/${parentId}`, {
-            method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ status: 'completed', completed_at: new Date().toISOString() }),
-          })
-          ok = res.ok
-        } catch { ok = false }
-        if (ok) {
-          setLocalTasks(prev => prev.map(t => t.id===parentId ? { ...t, status:'completed' } : t))
+        const parentRes = await saveTask(parentId, {
+          status: 'completed', completed_at: new Date().toISOString(),
+        }, { context: 'Subtasks are done, but the task could not be closed. Please try again.' })
+        if (parentRes.ok) {
+          setLocalTasks(prev => prev.map(t => t.id===parentId && { ...t, status:'completed' } || t))
           toast.success('All subtasks done — task completed! 🎉')
-        } else {
-          toast.error('Subtasks are done, but the task could not be closed. Please try again.')
         }
       }
     }
@@ -192,12 +185,9 @@ export function InboxView({ tasks, members, clients, currentUserId, userRole, ca
     if (task.status === 'completed' || task.status === 'in_review') {
       setLocalTasks(prev => prev.map(t => t.id===task.id ? { ...t, status:'todo', completed_at:null, approval_status:null } : t))
       setSelectedTask(prev => prev?.id===task.id ? { ...prev, status:'todo', completed_at:null, approval_status:null } : prev)
-      const res = await fetch(`/api/tasks/${task.id}`, { method:'PATCH', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ status:'todo', completed_at:null }) })
-      if (!res.ok) {
-        setLocalTasks(prev => prev.map(t => t.id===task.id ? { ...t, status:task.status, approval_status:task.approval_status } : t))
-        const d = await res.json().catch(() => ({}))
-        toast.error(d.error ?? 'Could not reopen task')
-      }
+      await saveTask(task.id, { status:'todo', completed_at:null }, {
+        rollback: () => setLocalTasks(prev => prev.map(t => t.id===task.id && { ...t, status:task.status, approval_status:task.approval_status } || t)),
+      })
       return
     }
 
@@ -225,13 +215,9 @@ export function InboxView({ tasks, members, clients, currentUserId, userRole, ca
   async function deleteTask(taskId: string) {
     if (!confirm('Delete this task?')) return
     setLocalTasks(prev => prev.filter(t => t.id!==taskId))
-    const res = await fetch(`/api/tasks/${taskId}`, { method:'DELETE' })
-    if (!res.ok) {
-      const d = await res.json().catch(() => ({}))
-      toast.error(d.error ?? 'Could not delete')
-      startT(() => router.refresh())
-    }
-    else toast.success('Moved to Trash')
+    const res = await removeTask(taskId)
+    if (res.ok) toast.success('Moved to Trash')
+    else startT(() => router.refresh())
   }
 
   async function cloneTask(task: Task) {
@@ -274,10 +260,19 @@ export function InboxView({ tasks, members, clients, currentUserId, userRole, ca
     if (!confirm(`Delete ${ids.length} task(s)? They will be moved to Trash.`)) return
     setChecked(new Set())
     setLocalTasks(prev => prev.filter(t => !ids.includes(t.id)))
-    const results = await Promise.all(ids.map(id => fetch(`/api/tasks/${id}`, { method: 'DELETE' })))
-    const failed = results.filter(r => !r.ok).length
-    if (ids.length - failed > 0) toast.success(`${ids.length - failed} task(s) deleted`)
-    if (failed > 0) { toast.error(`${failed} task(s) could not be deleted`); startT(() => router.refresh()) }
+    // removeTask cannot throw, so one dead request no longer takes the batch
+    // down and leaves every row optimistically removed from the list.
+    const results = await Promise.all(ids.map(id => removeTask(id, { silent: true })))
+    const failed  = results.filter(r => !r.ok).length
+    const deleted = ids.length - failed
+    if (deleted > 0) toast.success(`${deleted} task(s) deleted`)
+    if (failed > 0) {
+      const reason = results.find(r => !r.ok)?.error
+      let message = `${failed} task(s) could not be deleted`
+      if (reason) message = `${failed} task(s) could not be deleted. ${reason}`
+      toast.error(message)
+      startT(() => router.refresh())
+    }
   }
 
   async function patchTaskField(taskId: string, field: string, value: unknown) {
@@ -288,14 +283,9 @@ export function InboxView({ tasks, members, clients, currentUserId, userRole, ca
       updates.assignee = value ? (members.find(m => m.id === value) ?? null) : null
     }
     setLocalTasks(p => p.map(t => t.id === taskId ? { ...t, ...updates } as Task : t))
-    const res = await fetch(`/api/tasks/${taskId}`, {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ [field]: value || null }),
+    await saveTask(taskId, { [field]: value || null }, {
+      rollback: () => { if (prev) setLocalTasks(p => p.map(t => t.id === taskId && prev || t)) },
     })
-    if (!res.ok && prev) {
-      setLocalTasks(p => p.map(t => t.id === taskId ? prev : t))
-      toast.error('Could not update task')
-    }
   }
 
   async function handleBoardDrop(targetStatus: string) {
@@ -324,13 +314,10 @@ export function InboxView({ tasks, members, clients, currentUserId, userRole, ca
     if (targetStatus === 'todo') patchBody.completed_at = null
 
     setLocalTasks(prev => prev.map(t => t.id===taskId ? { ...t, status:targetStatus as any } : t))
-    const res = await fetch(`/api/tasks/${taskId}`, { method:'PATCH', headers:{'Content-Type':'application/json'}, body: JSON.stringify(patchBody) })
-    if (!res.ok) {
-      setLocalTasks(prev => prev.map(t => t.id===taskId ? { ...t, status:task.status } : t))
-      toast.error('Could not move task')
-    } else {
-      startT(() => router.refresh())
-    }
+    const res = await saveTask(taskId, patchBody, {
+      rollback: () => setLocalTasks(prev => prev.map(t => t.id===taskId && { ...t, status:task.status } || t)),
+    })
+    if (res.ok) startT(() => router.refresh())
   }
 
   const visibleTasks = localTasks.filter(t => {
@@ -901,17 +888,12 @@ export function InboxView({ tasks, members, clients, currentUserId, userRole, ca
                 // a 401 from an expired session, or any 4xx/5xx, still ran on
                 // to the success toast, so the row sat there ticked and the
                 // person was told it saved when nothing had been written.
-                let ok = false
-                try {
-                  const res = await fetch(`/api/tasks/${task.id}`, { method:'PATCH', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ status:'completed', completed_at:new Date().toISOString() }) })
-                  ok = res.ok
-                } catch { ok = false }
+                const res = await saveTask(task.id, { status:'completed', completed_at:new Date().toISOString() }, {
+                  context: 'Could not save — the task is still open. Please try again.',
+                  rollback: () => setLocalTasks(prev => prev.map(t => t.id===task.id && { ...t, status: prevStatus, completed_at: prevCompletedAt } || t)),
+                })
                 setCompleting(p => { const s=new Set(p); s.delete(task.id); return s })
-                if (!ok) {
-                  setLocalTasks(prev => prev.map(t => t.id===task.id ? { ...t, status: prevStatus, completed_at: prevCompletedAt } : t))
-                  toast.error('Could not save — the task is still open. Please try again.')
-                  return
-                }
+                if (!res.ok) return
                 toast.success('Task completed! ✓'); startT(() => router.refresh())
               }}
               onCancel={() => setCompletingTask(null)}/>

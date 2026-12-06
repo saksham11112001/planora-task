@@ -9,6 +9,7 @@ import { PriorityBadge, Avatar }   from '@/components/ui/Badge'
 import { MultiPillSelect } from '@/components/filters/MultiPillSelect'
 import { cn }              from '@/lib/utils/cn'
 import { toast }           from '@/store/appStore'
+import { saveTask, removeTask, saveManyTasks } from '@/lib/tasks/mutate'
 import { fmtDate, isOverdue, todayStr, fmtHours } from '@/lib/utils/format'
 import { STATUS_CONFIG, PRIORITY_CONFIG }  from '@/types'
 import type { Task }       from '@/types'
@@ -226,34 +227,24 @@ export function ProjectView({ project, tasks: initialTasks, members, clients, de
 
     // Unchecked, a rejected save left the subtask shown in its new state and
     // still let the parent be announced as completed below.
-    let subOk = false
-    try {
-      const res = await fetch(`/api/tasks/${subId}`, {
-        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: newStatus, completed_at: newStatus === 'completed' ? new Date().toISOString() : null }),
-      })
-      subOk = res.ok
-    } catch { subOk = false }
-
-    if (!subOk) {
-      // Put the subtask back the way it was and say so.
-      setSubtaskData(p => ({ ...p, [parentId]: (p[parentId] ?? []).map(s => s.id === subId ? { ...s, status: prevStatus } : s) }))
-      toast.error('Could not save the subtask. Please try again.')
-      return
-    }
+    const subRes = await saveTask(subId, {
+      status: newStatus,
+      completed_at: newStatus === 'completed' ? new Date().toISOString() : null,
+    }, {
+      context: 'Could not save the subtask. Please try again.',
+      rollback: () => setSubtaskData(p => ({
+        ...p,
+        [parentId]: (p[parentId] ?? []).map(s => s.id === subId ? { ...s, status: prevStatus } : s),
+      })),
+    })
+    if (!subRes.ok) return
 
     // Auto-complete parent only when ALL subtasks are done (use optimistic state — no extra round-trip)
     if (updatedSubs.length > 0 && updatedSubs.every(s => s.status === 'completed')) {
-      let parentOk = false
-      try {
-        const res = await fetch(`/api/tasks/${parentId}`, {
-          method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ status: 'completed', completed_at: new Date().toISOString() }),
-        })
-        parentOk = res.ok
-      } catch { parentOk = false }
-      if (parentOk) toast.success('All subtasks done — task completed! 🎉')
-      else toast.error('Subtasks are done, but the task could not be closed. Please try again.')
+      const parentRes = await saveTask(parentId, {
+        status: 'completed', completed_at: new Date().toISOString(),
+      }, { context: 'Subtasks are done, but the task could not be closed. Please try again.' })
+      if (parentRes.ok) toast.success('All subtasks done — task completed! 🎉')
     }
     startT(() => router.refresh())
   }
@@ -278,19 +269,29 @@ export function ProjectView({ project, tasks: initialTasks, members, clients, de
 
   async function assignSubtask(subId: string, assigneeId: string | null, parentId: string) {
     setSubAssigneeOpen(p => ({ ...p, [subId]: false }))
+    const snap = subtaskData[parentId]
     setSubtaskData(p => ({
       ...p,
       [parentId]: (p[parentId] ?? []).map(s =>
         s.id === subId ? { ...s, assignee_id: assigneeId } : s
       ),
     }))
-    await fetch(`/api/tasks/${subId}`, {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ assignee_id: assigneeId }),
+    await saveTask(subId, { assignee_id: assigneeId }, {
+      rollback: () => { if (snap) setSubtaskData(p => ({ ...p, [parentId]: snap })) },
     })
   }
 
   async function patchTaskInline(taskId: string, field: string, value: unknown, parentId?: string) {
+    // Every inline edit on this board came through here, applied the change on
+    // screen, fired the request and never looked at the answer. A refusal or a
+    // dropped connection left the new value showing until something refetched
+    // and silently put the old one back — while the same edit on My Tasks
+    // reported the error properly. Snapshots are taken before the optimistic
+    // update so there is something to go back to.
+    const subSnap  = parentId ? subtaskData[parentId] : null
+    const taskSnap = tasks
+    const selSnap  = selectedTask
+
     if (parentId) {
       setSubtaskData(p => ({
         ...p,
@@ -300,9 +301,11 @@ export function ProjectView({ project, tasks: initialTasks, members, clients, de
       setTasks(prev => prev.map(t => t.id === taskId ? { ...t, [field]: value } as Task : t))
       if (selectedTask?.id === taskId) setSelectedTask(prev => prev ? { ...prev, [field]: value } as Task : null)
     }
-    await fetch(`/api/tasks/${taskId}`, {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ [field]: value }),
+    await saveTask(taskId, { [field]: value }, {
+      rollback: () => {
+        if (parentId) { if (subSnap) setSubtaskData(p => ({ ...p, [parentId]: subSnap })) }
+        else { setTasks(taskSnap); setSelectedTask(selSnap) }
+      },
     })
   }
 
@@ -314,12 +317,10 @@ export function ProjectView({ project, tasks: initialTasks, members, clients, de
       const snap = tasks.map(t => t)
       setTasks(prev => prev.map(t => t.id === task.id ? { ...t, status: 'todo', completed_at: null } : t))
       setSelectedTask(prev => prev?.id === task.id ? { ...prev, status: 'todo', completed_at: null } : prev)
-      const res = await fetch(`/api/tasks/${task.id}`, {
-        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: 'todo', completed_at: null }),
+      const res = await saveTask(task.id, { status: 'todo', completed_at: null }, {
+        rollback: () => setTasks(snap),
       })
-      if (!res.ok) { setTasks(snap); toast.error('Could not reopen task') }
-      else startT(() => router.refresh())
+      if (res.ok) startT(() => router.refresh())
       return
     }
 
@@ -401,12 +402,15 @@ export function ProjectView({ project, tasks: initialTasks, members, clients, de
     setTasks(prev => prev.map(t => t.id === task.id ? { ...t, status: 'completed', completed_at: completedAt } : t))
     setSelectedTask(prev => prev?.id === task.id ? { ...prev, status: 'completed', completed_at: completedAt } : prev)
     setCompleting(p => new Set(p).add(task.id))
-    const res = await fetch(`/api/tasks/${task.id}`, {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status: 'completed', completed_at: completedAt }),
+    const res = await saveTask(task.id, { status: 'completed', completed_at: completedAt }, {
+      rollback: () => setTasks(completeSnap),
     })
     setCompleting(p => { const s = new Set(p); s.delete(task.id); return s })
-    if (!res.ok) { setTasks(completeSnap); toast.error('Could not complete task') }
+    // There was no `return` after the failure branch, so a task that could not
+    // be completed showed the error AND "Done! 🎉" one after the other. The
+    // reason is the server's own now ("Blocked by: …", "Upload the required
+    // document…") instead of a generic line that threw that detail away.
+    if (!res.ok) return
     toast.success('Done! 🎉')
     startT(() => router.refresh())
   }
@@ -416,11 +420,8 @@ export function ProjectView({ project, tasks: initialTasks, members, clients, de
     const snap = tasks.map(t => t)
     setTasks(prev => prev.filter(t => t.id !== taskId))
     setSelectedTask(prev => prev?.id === taskId ? null : prev)
-    const res = await fetch(`/api/tasks/${taskId}`, { method: 'DELETE' })
-    if (!res.ok) {
-      setTasks(snap)
-      toast.error('Could not delete task')
-    } else {
+    const res = await removeTask(taskId, { rollback: () => setTasks(snap) })
+    if (res.ok) {
       toast.success('Moved to Trash')
       startT(() => router.refresh())
     }
@@ -442,12 +443,15 @@ export function ProjectView({ project, tasks: initialTasks, members, clients, de
     const allTasks = tasks.filter(t => ids.includes(t.id))
     const canComplete   = allTasks.filter(t => !t.approval_required)
     const needsApproval = allTasks.filter(t => t.approval_required)
-    await Promise.all(canComplete.map(t => fetch(`/api/tasks/${t.id}`, {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status: 'completed', completed_at: new Date().toISOString() }),
-    })))
+    // Previously fired one request per task and ignored every answer, so a
+    // blocked task (incomplete subtasks, a missing document) still counted
+    // towards "all completed".
+    const bulk = await saveManyTasks(
+      canComplete.map(t => t.id),
+      { status: 'completed', completed_at: new Date().toISOString() },
+    )
     setChecked(new Set())
-    if (canComplete.length) toast.success(`${canComplete.length} tasks completed 🎉`)
+    if (bulk.savedIds.length) toast.success(`${bulk.savedIds.length} tasks completed 🎉`)
     if (needsApproval.length) toast.info(`${needsApproval.length} task(s) need approval — skipped`)
     startT(() => router.refresh())
   }

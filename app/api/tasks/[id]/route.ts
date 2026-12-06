@@ -9,6 +9,7 @@ import { dbError }             from '@/lib/api-error'
 import { nextOccurrence, normalizeFrequency, isValidGranularFrequency, shiftDays } from '@/lib/utils/recurringSchedule'
 import { getApiOrgMembership } from '@/lib/supabase/apiActiveOrg'
 import { blockingSubtasks, subtaskGateMessage, SUBTASK_GATE_COLS } from '@/lib/utils/subtaskGate'
+import { resolveTaskUpdate, refusedFieldsMessage, type EditTier } from '@/lib/tasks/editableFields'
 
 const VALID_PRIORITIES    = ['low', 'medium', 'high', 'urgent']
 const VALID_TASK_STATUSES = ['todo', 'in_progress', 'in_review', 'completed', 'cancelled']
@@ -188,6 +189,10 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     }
   }
 
+  // Writes the server makes on the caller's behalf. Applied after the field
+  // whitelist has run, so they are never mistaken for something the caller sent.
+  const forced: Record<string, unknown> = {}
+
   // If someone tries to directly set status=completed on an approval-required task
   // that hasn't been approved yet, block it and tell them to use the approve flow.
   if (
@@ -202,44 +207,26 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
         code: 'APPROVAL_REQUIRED',
       }, { status: 422 })
     }
-    // Approver completing directly → also mark as approved
-    body.approval_status = 'approved'
-    body.approved_by     = user.id
-    body.approved_at     = new Date().toISOString()
+    // Approver completing directly → also mark as approved.
+    // Recorded separately from `body` on purpose: these are the server's own
+    // writes, not the caller's. Putting them in `body` meant a non-manager
+    // approver had them stripped by the field whitelist, so their approval was
+    // never actually recorded — and once the whitelist started reporting what
+    // it refused, it would have accused them of editing fields they never sent.
+    forced.approval_status = 'approved'
+    forced.approved_by     = user.id
+    forced.approved_at     = new Date().toISOString()
   }
 
-  // Managers can update all fields on any task in their org.
-  //
-  // Non-managers get two tiers:
-  //   own task  — the full set of DESCRIPTIVE fields, so a clerical mistake is
-  //               a correction rather than a reason to raise a second task.
-  //               Reaching here already means tasks.edit_own passed, so an org
-  //               that wants the old behaviour can switch that permission off in
-  //               Settings → Permissions and this list collapses to nothing.
-  //   other's   — status only, unchanged.
-  //
-  // Deliberately NOT in the own-task list: approval_status / approved_by /
-  // approved_at (self-approval), is_recurring / frequency / next_occurrence_date
-  // (schedule changes fan out to every future occurrence), and sort_order.
-  const ALLOWED = isManager ? [
-    'title','description','status','priority','due_date','start_date',
-    'completed_at','assignee_id','approver_id','client_id','approval_status',
-    'approval_required','approved_by','approved_at',
-    'estimated_hours','sort_order','custom_fields',
-    'frequency','next_occurrence_date','is_recurring',
-    'is_billable','billable_amount',
-  ] : isOwnTask ? [
-    'title','description','status','priority','due_date',
-    'completed_at','client_id','assignee_id','approver_id',
-    'approval_required','estimated_hours','custom_fields',
-    'is_billable','billable_amount',
-  ] : [
-    // Someone else's task: status + completed_at only (to submit/complete work
-    // delegated via a subtask), plus billable fields.
-    'status','completed_at','custom_fields','is_billable','billable_amount',
-  ]
-  const updates: Record<string, unknown> = {}
-  for (const k of ALLOWED) { if (k in body) updates[k] = body[k] }
+  // Which fields this caller may write, and what to say about any they may
+  // not. The lists live in lib/tasks/editableFields.ts so the route and its
+  // tests cannot drift, and so a missing field is reviewable: `project_id` was
+  // absent from every tier, which is why "Add to project" always answered
+  // "Nothing to update".
+  const tier: EditTier = isManager ? 'manager' : isOwnTask ? 'own' : 'other'
+  const { updates, refused } = resolveTaskUpdate(body, tier)
+  Object.assign(updates, forced)
+
   // Always allow approval_status + completed_at clear when reopening to 'todo'
   if (updates.status === 'todo') {
     updates.approval_status = null
@@ -251,8 +238,18 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   if (updates.status === 'in_review') {
     updates.approval_status = 'pending'
   }
-  if (!Object.keys(updates).length)
+  if (!Object.keys(updates).length) {
+    // Everything the caller sent was refused. Saying "Nothing to update" here
+    // is what made a blocked edit look like a bug in the app rather than a
+    // permission boundary, so name the fields instead.
+    if (refused.length) {
+      return NextResponse.json(
+        { error: refusedFieldsMessage(refused), refused, code: 'FIELDS_REFUSED' },
+        { status: 403 },
+      )
+    }
     return NextResponse.json({ error: 'Nothing to update' }, { status: 400 })
+  }
 
   if (updates.priority && !VALID_PRIORITIES.includes(updates.priority as string))
     return NextResponse.json({ error: `Invalid priority "${updates.priority}". Must be one of: low, medium, high, urgent` }, { status: 400 })
@@ -293,7 +290,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     .from('tasks').update(updates).eq('id', id).select('*').maybeSingle()
   if (error) return NextResponse.json(dbError(error, 'tasks/[id]'), { status: 500 })
   // maybeSingle() returns null when RLS hides the updated row — treat as success
-  if (!data) return NextResponse.json({ data: { id } })
+  if (!data) return NextResponse.json({ data: { id }, ...(refused.length ? { refused } : {}) })
 
   // Auto-complete parent when all subtasks done — only if parent doesn't require approval
   if (updates.status === 'completed' && data?.parent_task_id) {
@@ -365,7 +362,10 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     } catch {}
   }
 
-  return NextResponse.json({ data })
+  // A partial save must not report as a complete one: when some fields were
+  // written and others refused, the caller needs both the new row and the list
+  // of what did not take, so it can say so instead of flashing "Saved".
+  return NextResponse.json({ data, ...(refused.length ? { refused } : {}) })
 }
 
 export async function DELETE(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {

@@ -2,6 +2,7 @@
 import { useState, useEffect } from 'react'
 import { Plus, X, Hash, Calendar, AlignLeft, List } from 'lucide-react'
 import { toast } from '@/store/appStore'
+import { saveTask } from '@/lib/tasks/mutate'
 
 export interface CustomFieldDef {
   key: string
@@ -42,17 +43,12 @@ export function CustomFieldsPanel({ taskId, fieldDefs, existing = {}, onSaved, r
     onSaved?.(values)
     setSaving(true)
     try {
-      const res = await fetch(`/api/tasks/${taskId}`, {
-        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ custom_fields: snapshot }),
+      const res = await saveTask(taskId, { custom_fields: snapshot }, {
+        // "Failed to save" discarded the server's reason, which is the only
+        // part that says what to do about it.
+        rollback: () => setChanged(true),
       })
-      if (res.ok) {
-        toast.success('Custom fields saved ✓')
-      } else {
-        // Rollback
-        setChanged(true)
-        toast.error('Failed to save')
-      }
+      if (res.ok) toast.success('Custom fields saved ✓')
     } finally { setSaving(false) }
   }
 

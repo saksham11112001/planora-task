@@ -5,12 +5,21 @@ import { Search, X, FolderOpen, CheckSquare, Users2, ArrowRight } from 'lucide-r
 import { useAppStore } from '@/store/appStore'
 import { cn } from '@/lib/utils/cn'
 import { TaskDetailPanel } from '@/components/tasks/TaskDetailPanel'
+import { AssistantPanel, AssistantHint } from '@/components/assistant/AssistantPanel'
+import { safeFetchJson } from '@/lib/http/safeFetch'
 import type { Task } from '@/types'
 
 interface Result {
   id: string; type: 'task' | 'project' | 'client'
   title: string; subtitle?: string; color?: string; status?: string; url: string
 }
+
+/**
+ * Remembered for the life of the tab. The answer cannot change without a
+ * redeploy, so asking more than once would be a round-trip for nothing.
+ */
+let assistantAvailable = false
+let assistantAsked = false
 
 export function SearchModal() {
   const { searchOpen, setSearchOpen, session } = useAppStore()
@@ -22,6 +31,14 @@ export function SearchModal() {
   const [selIdx,   setSelIdx]   = useState(0)
   const debounce   = useRef<ReturnType<typeof setTimeout>>(undefined)
 
+  // Non-null while the assistant is handling what was typed. The search box
+  // stays exactly as it was; this only changes what is shown beneath it.
+  const [assistantPrompt, setAssistantPrompt] = useState<string | null>(null)
+  // Whether this deployment has the assistant configured. Asked once per
+  // session so a deployment without a key shows no door rather than a door
+  // that fails when opened.
+  const [assistantOn, setAssistantOn] = useState(assistantAvailable)
+
   // Task detail panel state
   const [panelTask,    setPanelTask]    = useState<Task | null>(null)
   const [panelLoading, setPanelLoading] = useState(false)
@@ -30,7 +47,15 @@ export function SearchModal() {
   const [metaLoaded,   setMetaLoaded]   = useState(false)
 
   useEffect(() => {
-    if (searchOpen) { setTimeout(() => inputRef.current?.focus(), 60); setQuery(''); setResults([]); setSelIdx(0) }
+    if (searchOpen) { setTimeout(() => inputRef.current?.focus(), 60); setQuery(''); setResults([]); setSelIdx(0); setAssistantPrompt(null) }
+    if (!searchOpen || assistantAsked) return
+    assistantAsked = true
+    ;(async () => {
+      const r = await safeFetchJson<{ enabled?: boolean }>('/api/assistant/interpret')
+      // Silent on failure: an unavailable assistant is a missing convenience,
+      // not something to interrupt a search with.
+      if (r.ok && r.data?.enabled) { assistantAvailable = true; setAssistantOn(true) }
+    })()
   }, [searchOpen])
 
   // Lazy load members + clients once on first task open
@@ -102,10 +127,25 @@ export function SearchModal() {
   }
 
   function onKeyDown(e: React.KeyboardEvent) {
-    if (e.key === 'Escape')     { setSearchOpen(false) }
+    // Escape backs out one step at a time: out of the assistant first, then
+    // out of the palette. Closing both at once loses what was typed.
+    if (e.key === 'Escape') {
+      if (assistantPrompt) setAssistantPrompt(null)
+      else setSearchOpen(false)
+      return
+    }
+    // While the assistant is up it owns the keyboard. Without this, Enter
+    // would confirm the proposal AND open whichever search result happened to
+    // be selected behind it.
+    if (assistantPrompt) return
+
     if (e.key === 'ArrowDown')  { e.preventDefault(); setSelIdx(i => Math.min(i + 1, results.length - 1)) }
     if (e.key === 'ArrowUp')    { e.preventDefault(); setSelIdx(i => Math.max(i - 1, 0)) }
-    if (e.key === 'Enter' && results[selIdx]) { navigate(results[selIdx]) }
+    // Cmd/Ctrl+Enter hands the typed text to the assistant instead of searching.
+    if (assistantOn && e.key === 'Enter' && (e.metaKey || e.ctrlKey) && query.trim()) {
+      e.preventDefault(); setAssistantPrompt(query.trim()); return
+    }
+    if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey && results[selIdx]) { navigate(results[selIdx]) }
   }
 
   const typeIcon = (t: string) =>
@@ -162,7 +202,15 @@ export function SearchModal() {
               <kbd className="text-xs bg-gray-100 text-gray-400 px-1.5 py-0.5 rounded border border-gray-200 flex-shrink-0">ESC</kbd>
             </div>
 
-            {/* Results */}
+            {/* The assistant takes over the body while it is working; the
+                search box above it is untouched, so Escape returns to results. */}
+            {assistantPrompt ? (
+              <AssistantPanel
+                prompt={assistantPrompt}
+                onClose={() => setAssistantPrompt(null)}
+                onChanged={() => router.refresh()}
+              />
+            ) : (
             <div className="max-h-[420px] overflow-y-auto">
               {!query && (
                 <div className="py-10 text-center">
@@ -244,13 +292,24 @@ export function SearchModal() {
                   })}
                 </div>
               )}
-            </div>
 
-            {results.length > 0 && (
+              {/* The one-line door to the assistant. Shown under whatever the
+                  search found, so finding something keeps working exactly as
+                  it did and asking for something is one key away. */}
+              {assistantOn && !loading && query.trim() && (
+                <div style={{ borderTop: results.length ? '1px solid var(--border)' : 'none', paddingTop: 4, paddingBottom: 4 }}>
+                  <AssistantHint query={query.trim()} onPick={() => setAssistantPrompt(query.trim())} />
+                </div>
+              )}
+            </div>
+            )}
+
+            {!assistantPrompt && results.length > 0 && (
               <div className="px-4 py-2 border-t border-gray-100 flex items-center gap-3 text-xs text-gray-400">
                 <span>↑↓ navigate</span>
                 <span>↵ open</span>
                 <span>ESC close</span>
+                {assistantOn && <span>⌘↵ ask assistant</span>}
                 <span className="ml-auto">{results.length} result{results.length !== 1 ? 's' : ''}</span>
               </div>
             )}

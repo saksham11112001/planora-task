@@ -1,6 +1,7 @@
 'use client'
 import { useState, useMemo } from 'react'
 import { Plus, X, Pencil, Trash2, Users2, Building2, Check, ChevronRight, Search } from 'lucide-react'
+import { mutateJson, mutateMany, batchFailureMessage } from '@/lib/http/mutate'
 import { toast } from '@/store/appStore'
 
 type Group = { id: string; name: string; color: string; notes: string | null }
@@ -76,14 +77,16 @@ export function ClientGroupsSection({ initialGroups, allClients, canManage }: Pr
 
       // Assign selected clients to the new group
       if (cClients.length > 0) {
-        await Promise.all(cClients.map(clientId =>
-          fetch(`/api/clients/${clientId}`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ group_id: newGroup.id }),
-          })
-        ))
-        setClients(prev => prev.map(c => cClients.includes(c.id) ? { ...c, group_id: newGroup.id } : c))
+        // The results were discarded and every selected client was then shown
+        // in the new group, whether the server had accepted it or not.
+        const outcome = await mutateMany(cClients, clientId =>
+          mutateJson(`/api/clients/${clientId}`, {
+            method: 'PATCH', body: { group_id: newGroup.id },
+          }, { silent: true }))
+        // Only the ones that actually moved.
+        setClients(prev => prev.map(c =>
+          outcome.succeeded.includes(c.id) ? { ...c, group_id: newGroup.id } : c))
+        if (!outcome.ok) toast.error(batchFailureMessage(outcome, 'client'))
       }
 
       setShowCreate(false)

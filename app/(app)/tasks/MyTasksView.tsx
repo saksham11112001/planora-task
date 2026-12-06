@@ -11,6 +11,7 @@ import { fmtDate, isOverdue, todayStr } from '@/lib/utils/format'
 import { PRIORITY_CONFIG } from '@/types'
 import type { Task, TaskStatus } from '@/types'
 import { toast, useFilterStore } from '@/store/appStore'
+import { saveTask, removeTask, saveManyTasks } from '@/lib/tasks/mutate'
 import { UniversalFilterBar } from '@/components/filters/UniversalFilterBar'
 import { usePersistedState, viewPrefKey } from '@/lib/hooks/usePersistedState'
 
@@ -393,15 +394,9 @@ export function MyTasksView({
       const snapshot = tasks.map(t => t)
       setTasks(prev => prev.map(t => t.id === task.id ? { ...t, status: 'todo', completed_at: null, approval_status: null } : t))
       setSelTask(prev => prev?.id === task.id ? { ...prev, status: 'todo', completed_at: null, approval_status: null } : prev)
-      const res = await fetch(`/api/tasks/${task.id}`, {
-        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: 'todo', completed_at: null }),
+      await saveTask(task.id, { status: 'todo', completed_at: null }, {
+        rollback: () => setTasks(snapshot),
       })
-      if (!res.ok) {
-        setTasks(snapshot)
-        const d = await res.json().catch(() => ({}))
-        toast.error(d.error ?? 'Could not reopen task')
-      }
       return
     }
 
@@ -469,10 +464,7 @@ export function MyTasksView({
     setSelTask(prev => prev?.id === taskId
       ? { ...prev, status: entry.task.status, approval_status: entry.task.approval_status ?? null } : prev)
     // PATCH back to todo — server auto-clears approval_status + completed_at when status='todo'
-    const res = await fetch(`/api/tasks/${taskId}`, {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status: 'todo' }),
-    })
+    const res = await saveTask(taskId, { status: 'todo' })
     if (res.ok) {
       toast.info(entry.action === 'submitted' ? 'Submission withdrawn' : 'Task reopened')
     } else {
@@ -545,18 +537,10 @@ export function MyTasksView({
     setDragTaskId(null)
     setDragOverCol(null)
 
-    const patchBody: any = { status: newStatus }
-    const res = await fetch(`/api/tasks/${dragTaskId}`, {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(patchBody),
+    const res = await saveTask(dragTaskId, { status: newStatus }, {
+      rollback: () => setTasks(prev => prev.map(t => t.id === dragTaskId ? { ...t, status: task.status as any } : t)),
     })
-    if (!res.ok) {
-      setTasks(prev => prev.map(t => t.id === dragTaskId ? { ...t, status: task.status as any } : t))
-      const d = await res.json().catch(() => ({}))
-      toast.error(d.error ?? 'Could not move task')
-    } else {
-      toast.success(`Moved to ${newStatus.replace('_', ' ')}`)
-    }
+    if (res.ok) toast.success(`Moved to ${newStatus.replace('_', ' ')}`)
   }
 
   async function bulkComplete() {
@@ -602,7 +586,9 @@ export function MyTasksView({
     // Optimistic remove
     setTasks(prev => prev.filter(t => !ids.includes(t.id)))
     setAssignedByMeList(prev => prev.filter(t => !ids.includes(t.id)))
-    const results = await Promise.all(ids.map(id => fetch(`/api/tasks/${id}`, { method: 'DELETE' })))
+    // removeTask cannot throw, so one dead request no longer takes the whole
+    // batch down with it and leaves every row optimistically removed.
+    const results = await Promise.all(ids.map(id => removeTask(id, { silent: true })))
     const failedIds = ids.filter((_, i) => !results[i].ok)
     const successCount = ids.length - failedIds.length
     if (successCount > 0) toast.success(`${successCount} task(s) deleted`)
@@ -612,7 +598,12 @@ export function MyTasksView({
       const failedABMTasks = snapshotABM.filter(t => failedIds.includes(t.id))
       setTasks(prev => [...prev, ...failedTasks])
       setAssignedByMeList(prev => [...prev, ...failedABMTasks])
-      toast.error(`${failedIds.length} task(s) could not be deleted`)
+      // Say WHY. "3 task(s) could not be deleted" threw away the server's
+      // reason, which is the only part that tells the user what to do next.
+      const reason = results.find(r => !r.ok)?.error
+      toast.error(reason
+        ? `${failedIds.length} task(s) could not be deleted. ${reason}`
+        : `${failedIds.length} task(s) could not be deleted`)
     }
   }
 
@@ -623,18 +614,19 @@ export function MyTasksView({
     setChecked(new Set())
     const snapshot = new Map(tasks.filter(t => ids.includes(t.id)).map(t => [t.id, t.status]))
     setTasks(prev => prev.map(t => ids.includes(t.id) ? { ...t, status: newStatus as TaskStatus } : t))
-    const results = await Promise.all(ids.map(id =>
-      fetch(`/api/tasks/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status: newStatus }) })
-    ))
-    const failedIds = ids.filter((_, i) => !results[i].ok)
-    const successCount = ids.length - failedIds.length
-    if (successCount > 0) toast.success(`${successCount} task(s) moved to ${newStatus.replace('_', ' ')}`)
-    if (failedIds.length > 0) {
+    // saveManyTasks reports once, with the server's own reason — a status move
+    // is usually blocked for a nameable cause ("Blocked by: GST filing",
+    // "Upload the required document"), and that detail was being discarded.
+    const bulk = await saveManyTasks(ids, { status: newStatus })
+    if (bulk.failedIds.length > 0) {
+      // Restore only the ones that did not move.
       setTasks(prev => prev.map(t => {
+        if (!bulk.failedIds.includes(t.id)) return t
         const old = snapshot.get(t.id)
         return old !== undefined ? { ...t, status: old } : t
       }))
-      toast.error(`${failedIds.length} task(s) could not be updated`)
+    } else {
+      toast.success(`${ids.length} task(s) moved to ${newStatus.replace('_', ' ')}`)
     }
   }
 
@@ -674,15 +666,9 @@ export function MyTasksView({
     if (!confirm('Delete this task? It will move to Trash.')) return
     setTasks(prev => prev.filter(t => t.id !== taskId))
     setAssignedByMeList(prev => prev.filter(t => t.id !== taskId))
-    const res = await fetch(`/api/tasks/${taskId}`, { method: 'DELETE' })
-    if (!res.ok) {
-      const d = await res.json().catch(() => ({}))
-      toast.error(d.error ?? 'Could not delete task')
-      refresh()
-    } else {
-      toast.success('Moved to Trash')
-      refresh()
-    }
+    const res = await removeTask(taskId)
+    if (res.ok) toast.success('Moved to Trash')
+    refresh()
   }
 
   async function cloneTask(task: Task) {
@@ -703,18 +689,14 @@ export function MyTasksView({
     const applyUpdate = (t: Task) => t.id === taskId ? { ...t, [field]: value } as Task : t
     setTasks(p => p.map(applyUpdate))
     setAssignedByMeList(p => p.map(applyUpdate))
-    const res = await fetch(`/api/tasks/${taskId}`, {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ [field]: value }),
+    await saveTask(taskId, { [field]: value }, {
+      rollback: () => {
+        if (!prev) return
+        const undo = (t: Task) => t.id === taskId ? prev : t
+        setTasks(p => p.map(undo))
+        setAssignedByMeList(p => p.map(undo))
+      },
     })
-    if (!res.ok && prev) {
-      // rollback
-      const rollback = (t: Task) => t.id === taskId ? prev : t
-      setTasks(p => p.map(rollback))
-      setAssignedByMeList(p => p.map(rollback))
-      const d = await res.json().catch(() => ({}))
-      toast.error(d.error ?? 'Could not update task')
-    }
   }
 
   async function patchSubtaskField(parentId: string, subId: string, field: string, value: unknown) {
@@ -725,15 +707,9 @@ export function MyTasksView({
       ...p,
       [parentId]: (p[parentId] ?? []).map(s => s.id === subId ? { ...s, [field]: value } : s),
     }))
-    const res = await fetch(`/api/tasks/${subId}`, {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ [field]: value }),
+    await saveTask(subId, { [field]: value }, {
+      rollback: () => { if (prev) setSubtaskMap(p => ({ ...p, [parentId]: prev })) },
     })
-    if (!res.ok && prev) {
-      setSubtaskMap(p => ({ ...p, [parentId]: prev }))
-      const d = await res.json().catch(() => ({}))
-      toast.error(d.error ?? 'Could not update subtask')
-    }
   }
 
   // Circle button: pending approval shows purple clock; completed shows green tick; others show submit-for-approval on click
@@ -1659,10 +1635,17 @@ export function MyTasksView({
                                   return
                                 }
                               }
+                              const subSnap = subtaskMap[task.id]
                               setSubtaskMap(p => ({ ...p, [task.id]: (p[task.id]??[]).map(s => s.id===sub.id?{...s,status:newStatus}:s) }))
-                              await fetch(`/api/tasks/${sub.id}`, {
-                                method:'PATCH', headers:{'Content-Type':'application/json'},
-                                body: JSON.stringify({ status: newStatus, completed_at: newStatus==='completed'?new Date().toISOString():null })
+                              // Ticking a subtask used to fire and forget. A
+                              // blocked one (missing document, incomplete
+                              // children) stayed ticked on screen until a
+                              // refetch silently un-ticked it.
+                              await saveTask(sub.id, {
+                                status: newStatus,
+                                completed_at: newStatus==='completed'?new Date().toISOString():null,
+                              }, {
+                                rollback: () => { if (subSnap) setSubtaskMap(p => ({ ...p, [task.id]: subSnap })) },
                               })
                             }}
                               style={{ width:13, height:13, borderRadius:'50%', border:'none', flexShrink:0, cursor:'pointer',
@@ -2012,21 +1995,22 @@ export function MyTasksView({
             // expired session — or any other failure — still ran on to the
             // success toast, leaving the task ticked and the person told it
             // saved when nothing had been written.
-            let ok = false
-            try {
-              const res = await fetch(`/api/tasks/${task.id}`, {
-                method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ status: 'completed', completed_at: new Date().toISOString() }),
-              })
-              ok = res.ok
-            } catch { ok = false }
-            if (!ok) {
-              setTasks(prev => prev.map(t => t.id === task.id
-                ? { ...t, status: prevStatus, completed_at: prevCompletedAt } : t))
-              setSelTask(prev => prev?.id === task.id
-                ? { ...prev, status: prevStatus, completed_at: prevCompletedAt } : prev)
+            // saveTask cannot throw, and it reports the server's own reason
+            // ("Blocked by: …", "Upload the required document…") rather than
+            // the generic line that used to replace it.
+            const res = await saveTask(task.id, {
+              status: 'completed', completed_at: new Date().toISOString(),
+            }, {
+              context: 'Could not save — the task is still open. Please try again.',
+              rollback: () => {
+                setTasks(prev => prev.map(t => t.id === task.id
+                  ? { ...t, status: prevStatus, completed_at: prevCompletedAt } : t))
+                setSelTask(prev => prev?.id === task.id
+                  ? { ...prev, status: prevStatus, completed_at: prevCompletedAt } : prev)
+              },
+            })
+            if (!res.ok) {
               setCompleting(p => { const s = new Set(p); s.delete(task.id); return s })
-              toast.error('Could not save — the task is still open. Please try again.')
               return
             }
             setCompleting(p => { const s = new Set(p); s.delete(task.id); return s })
