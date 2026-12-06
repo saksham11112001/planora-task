@@ -4,6 +4,7 @@ import { createAdminClient }  from '@/lib/supabase/admin'
 import { NextResponse }       from 'next/server'
 import type { NextRequest }   from 'next/server'
 import { getApiOrgMembership } from '@/lib/supabase/apiActiveOrg'
+import { generateText, aiEnabled, parseJsonish } from '@/lib/ai/openai'
 
 export async function POST(req: NextRequest) {
   const supabase = await createClient()
@@ -13,8 +14,7 @@ export async function POST(req: NextRequest) {
   const mb = await getApiOrgMembership(supabase, user.id, req, 'org_id, role, organisations(name)')
   if (!mb) return NextResponse.json({ error: 'No org' }, { status: 403 })
 
-  const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY
-  if (!ANTHROPIC_API_KEY) return NextResponse.json({ error: 'AI not configured' }, { status: 503 })
+  if (!aiEnabled()) return NextResponse.json({ error: 'AI is not switched on for this deployment.' }, { status: 503 })
 
   const { taskId } = await req.json()
   if (!taskId) return NextResponse.json({ error: 'taskId required' }, { status: 400 })
@@ -30,34 +30,28 @@ export async function POST(req: NextRequest) {
   const orgName    = (mb.organisations as any)?.name ?? 'our firm'
   const dueStr     = task.due_date ?? 'soon'
 
-  const prompt = `You are an assistant for an Indian CA/CPA accounting firm called "${orgName}".
-Draft a polite but firm follow-up message to the client "${clientName}" asking them to provide documents needed for the task: "${task.title}" (due ${dueStr}).
+  const result = await generateText({
+    instructions: `You are an assistant for an Indian CA/CPA accounting firm called "${orgName}". Respond with valid JSON only -- no prose, no code fence.`,
+    prompt: `Draft a polite but firm follow-up message to the client "${clientName}" asking them to provide documents needed for the task: "${task.title}" (due ${dueStr}).
 
 Write TWO versions — one for email (2-3 short paragraphs, professional) and one for WhatsApp (3-4 sentences, friendly but direct).
 
 Respond ONLY with valid JSON:
-{"email":"...","whatsapp":"..."}`
-
-  const res = await fetch('https://api.anthropic.com/v1/messages', {
-    method: 'POST',
-    headers: {
-      'Content-Type':      'application/json',
-      'x-api-key':         ANTHROPIC_API_KEY,
-      'anthropic-version': '2023-06-01',
-    },
-    body: JSON.stringify({
-      model:      'claude-haiku-4-5-20251001',
-      max_tokens: 600,
-      messages: [{ role: 'user', content: prompt }],
-    }),
+{"email":"...","whatsapp":"..."}`,
+    // The old cap was 600, sized for two short messages. Reasoning tokens are
+    // charged to the same budget, so that cap could be spent before a word of
+    // the draft was written -- and the response would have come back
+    // `incomplete` with an email cut off mid-sentence, which is worse than no
+    // draft at all.
+    maxOutputTokens: 3000,
   })
 
-  const data = await res.json()
-  const raw  = data.content?.[0]?.text?.trim() ?? ''
-  try {
-    const parsed = JSON.parse(raw)
-    return NextResponse.json({ email: parsed.email ?? '', whatsapp: parsed.whatsapp ?? '' })
-  } catch {
-    return NextResponse.json({ email: raw, whatsapp: '' })
-  }
+  // A failed draft is now a failure. Previously a provider error parsed to
+  // `{email: '', whatsapp: ''}` and the panel opened an empty draft box with
+  // copy buttons that would have put nothing on the clipboard.
+  if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.status })
+
+  const parsed = parseJsonish<any>(result.text)
+  if (!parsed) return NextResponse.json({ email: result.text, whatsapp: '' })
+  return NextResponse.json({ email: parsed.email ?? '', whatsapp: parsed.whatsapp ?? '' })
 }

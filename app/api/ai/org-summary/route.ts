@@ -5,6 +5,7 @@ import { NextResponse }       from 'next/server'
 import type { NextRequest }   from 'next/server'
 import { getApiOrgMembership } from '@/lib/supabase/apiActiveOrg'
 import { todayStr }            from '@/lib/utils/format'
+import { generateText, aiEnabled } from '@/lib/ai/openai'
 
 export async function GET(req: NextRequest) {
   const supabase = await createClient()
@@ -16,8 +17,7 @@ export async function GET(req: NextRequest) {
   if (!['owner', 'admin'].includes(mb.role))
     return NextResponse.json({ error: 'Admin only' }, { status: 403 })
 
-  const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY
-  if (!ANTHROPIC_API_KEY) return NextResponse.json({ error: 'AI not configured' }, { status: 503 })
+  if (!aiEnabled()) return NextResponse.json({ error: 'AI is not switched on for this deployment.' }, { status: 503 })
 
   const admin  = createAdminClient()
   const orgId  = mb.org_id
@@ -54,30 +54,25 @@ export async function GET(req: NextRequest) {
   const orgName  = (mb.organisations as any)?.name ?? 'your org'
   const userName = (mb.users as any)?.name?.split(' ')[0] ?? 'there'
 
-  const prompt = `You are a smart assistant for an Indian CA firm called "${orgName}". Write a 2-3 sentence daily briefing for ${userName} based on these stats:
+  const result = await generateText({
+    instructions: `You are a smart assistant for an Indian CA firm called "${orgName}". Be concise, warm and actionable. Do not repeat numbers verbatim -- turn them into insight. No bullet points. Reply with the briefing and nothing else.`,
+    prompt: `Write a 2-3 sentence daily briefing for ${userName} based on these stats:
 - Overdue tasks: ${overdueCount}
 - Due today: ${todayCount}
 - Pending approvals: ${pendingApproval}
 - Completed this week: ${completedWeek}
-- Clients with tasks due in next 7 days (not started): ${riskClients.length > 0 ? riskClients.join(', ') : 'none'}
-
-Be concise, warm, and actionable. Don't repeat the numbers verbatim — turn them into insight. No bullet points.`
-
-  const res = await fetch('https://api.anthropic.com/v1/messages', {
-    method: 'POST',
-    headers: {
-      'Content-Type':      'application/json',
-      'x-api-key':         ANTHROPIC_API_KEY,
-      'anthropic-version': '2023-06-01',
-    },
-    body: JSON.stringify({
-      model:      'claude-haiku-4-5-20251001',
-      max_tokens: 200,
-      messages: [{ role: 'user', content: prompt }],
-    }),
+- Clients with tasks due in next 7 days (not started): ${riskClients.length > 0 ? riskClients.join(', ') : 'none'}`,
+    // Was 200, which would not have survived a reasoning model: the thinking
+    // alone can exceed it, leaving an `incomplete` response and a dashboard
+    // card that silently never appears.
+    maxOutputTokens: 1500,
   })
 
-  const data    = await res.json()
-  const summary = data.content?.[0]?.text?.trim() ?? ''
-  return NextResponse.json({ summary })
+  // The card hides itself when there is no summary, which is the right
+  // behaviour for a passive dashboard panel -- nobody asked for this, so a
+  // failure should not become an error message on the dashboard. The status
+  // code is still honest for anyone reading the network tab.
+  if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.status })
+
+  return NextResponse.json({ summary: result.text })
 }

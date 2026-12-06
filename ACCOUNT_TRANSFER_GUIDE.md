@@ -133,7 +133,7 @@ sng-adwisers.com is deployed on Vercel.
    - `INNGEST_SIGNING_KEY`
    - `INNGEST_EVENT_KEY`
    - `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_ACCOUNT_ID`, `R2_BUCKET_NAME`
-   - `ANTHROPIC_API_KEY`
+   - `OPENAI_API_KEY` (all five AI features; optional `OPENAI_MODEL` / `OPENAI_MODEL_FAST` override the defaults)
    - `CASHFREE_APP_ID`, `CASHFREE_SECRET_KEY` (MSME payments)
    - `NEXT_PUBLIC_APP_URL` (set to `https://sng-adwisers.com`)
    - `GSTIN_API_KEY` (Surepass, optional — for GSTIN auto-fill)

@@ -21,7 +21,7 @@
  */
 import { NextResponse }          from 'next/server'
 import type { NextRequest }      from 'next/server'
-import Anthropic                 from '@anthropic-ai/sdk'
+import OpenAI                    from 'openai'
 import { createClient }          from '@/lib/supabase/server'
 import { createAdminClient }     from '@/lib/supabase/admin'
 import { getAuthUser }           from '@/lib/supabase/authUser'
@@ -29,6 +29,8 @@ import { getApiOrgMembership }   from '@/lib/supabase/apiActiveOrg'
 import { checkRateLimit }        from '@/lib/utils/rateLimit'
 import { fetchAllRows }          from '@/lib/supabase/fetchAll'
 import { ASSISTANT_TOOLS, parseToolCall, describeAction, toRequest, isReadOnly } from '@/lib/assistant/actions'
+import { toOpenAITools }     from '@/lib/assistant/openaiSchema'
+import { aiKey, smartModel } from '@/lib/ai/openai'
 import { selectContext, renderContext } from '@/lib/assistant/context'
 
 /** Long enough for any real instruction; short enough to bound the bill. */
@@ -41,12 +43,29 @@ const MAX_PROMPT_CHARS = 600
  */
 const CALLS_PER_HOUR = 40
 
-const MODEL = 'claude-opus-5-5'
+/**
+ * Ceiling on everything the model emits, REASONING INCLUDED.
+ *
+ * Worth being explicit about, because the obvious number is wrong. The
+ * proposal itself is a few hundred tokens, so a cap of 1,000 looks generous --
+ * but reasoning tokens are charged against this same budget, and when it runs
+ * out the response comes back `incomplete` with the tool call cut off
+ * mid-field. Those truncated arguments parse as a plausible partial object
+ * rather than as an error, which is exactly the kind of failure this feature
+ * must not have.
+ */
+const MAX_OUTPUT_TOKENS = 4000
 
 /**
- * Stable across every request, so it sits before the cache breakpoint and is
- * billed at the cached rate after the first call. Anything that varies —
- * today's date, the org shortlist — goes in the user turn, below.
+ * Stable across every request, and passed as `instructions` rather than inside
+ * the input, so the prefix can be reused. Anything that varies — today's date,
+ * the org shortlist — goes in the input, below.
+ *
+ * Caching is automatic here: there is no cache_control marker to place, the
+ * provider matches on the prefix by itself, and `usage` reports what was
+ * reused. Note that the minimum cacheable prefix is around 1,024 tokens, so on
+ * a short system prompt the saving may simply not apply — which is a reason to
+ * read the usage block rather than assume.
  */
 const SYSTEM_PROMPT = `You help staff at an Indian chartered-accountancy firm manage their work by turning a short instruction into one structured action.
 
@@ -78,7 +97,7 @@ export async function GET() {
   const user = await getAuthUser(supabase)
   if (!user) return NextResponse.json({ error: 'Unauthorised' }, { status: 401 })
   return NextResponse.json(
-    { enabled: !!process.env.ANTHROPIC_API_KEY },
+    { enabled: !!aiKey() },
     { headers: { 'Cache-Control': 'private, max-age=300' } },
   )
 }
@@ -88,7 +107,7 @@ export async function POST(request: NextRequest) {
   // Said plainly rather than as a 500, because an unset key is a deployment
   // decision, not a fault, and the UI needs to hide the box rather than
   // present a broken one.
-  const apiKey = process.env.ANTHROPIC_API_KEY
+  const apiKey = aiKey()
   if (!apiKey) {
     return NextResponse.json(
       { error: 'The assistant is not switched on for this deployment.', code: 'ASSISTANT_DISABLED' },
@@ -195,31 +214,41 @@ export async function POST(request: NextRequest) {
     currentUserName: (userRes.data as any)?.name || 'this user',
   })
 
-  // ── Ask ───────────────────────────────────────────────────────────────────
-  const client = new Anthropic({ apiKey })
+  // == Ask ===================================================================
+  const client = new OpenAI({ apiKey, maxRetries: 2, timeout: 60_000 })
 
-  let message
+  let response
   try {
-    message = await client.messages.create({
-      model: MODEL,
-      max_tokens: 4000,
-      // Thinking is always on for this model and cannot be turned off; effort
-      // is the dial. Reading one sentence and filling in a small form is not
-      // deep work, and low effort keeps both latency and cost down.
-      output_config: { effort: 'low' },
-      system: [
-        { type: 'text', text: SYSTEM_PROMPT, cache_control: { type: 'ephemeral' } },
-      ],
-      // Forcing a tool call returns a 400 on this model, and would be wrong
-      // anyway: "I could not tell which client you meant" is a valid and
+    response = await client.responses.create({
+      model: smartModel(),
+      max_output_tokens: MAX_OUTPUT_TOKENS,
+      // Reading one sentence and filling in a small form is not deep work, and
+      // low effort keeps both latency and the bill down. 'none' and 'minimal'
+      // would be cheaper still, but per-model support for each value varies
+      // and an unsupported value is a 400 -- not a trade worth a hard failure.
+      reasoning: { effort: 'low' },
+      instructions: SYSTEM_PROMPT,
+      // Flat tool shape: { type, name, description, parameters, strict }. Chat
+      // Completions nests all of that under a `function` key and this API does
+      // not, so the nested form is a 400 here. The translation from the
+      // product's catalogue -- including the fact that strict mode means
+      // something different by "required" -- lives in toOpenAITools.
+      tools: toOpenAITools(ASSISTANT_TOOLS),
+      // Not 'required'. Forcing a tool call would be wrong as well as
+      // unnecessary: "I could not tell which client you meant" is a valid and
       // desirable answer, and it needs the freedom to answer in words.
-      tools: ASSISTANT_TOOLS.map((t) => ({ ...t })) as any,
+      tool_choice: 'auto',
       // At most one action per sentence. Without this the model may return
-      // several tool calls and only the first would be acted on — the others
+      // several tool calls and only the first would be acted on -- the others
       // would vanish silently, which is precisely the failure mode this whole
       // piece of work exists to remove.
-      tool_choice: { type: 'auto', disable_parallel_tool_use: true },
-      messages: [
+      parallel_tool_calls: false,
+      // Nothing here is worth leaving on the provider's side. The exchange is
+      // single-turn and the next request rebuilds its context from the
+      // database, so a retained copy of a firm's client list would be pure
+      // liability for no benefit.
+      store: false,
+      input: [
         {
           role: 'user',
           content: `${contextBlock}\n\n---\nThe person typed:\n${prompt}`,
@@ -229,8 +258,8 @@ export async function POST(request: NextRequest) {
   } catch (err: any) {
     // Never surface the provider's own error text: it can carry request
     // details, and it means nothing to someone running a CA practice.
-    console.error('[assistant] Anthropic call failed', { status: err?.status, name: err?.name, message: err?.message })
-    const overloaded = err?.status === 429 || err?.status === 529
+    console.error('[assistant] OpenAI call failed', { status: err?.status, name: err?.name, message: err?.message })
+    const overloaded = err?.status === 429 || err?.status === 503 || err?.status === 529
     return NextResponse.json(
       {
         error: overloaded
@@ -242,35 +271,71 @@ export async function POST(request: NextRequest) {
     )
   }
 
-  // A turn that ran out of room or was refused can carry a tool_use block
-  // whose arguments are cut off mid-field. Those parse as a plausible partial
-  // object rather than as an error, so the stop reason is what catches them.
-  if (message.stop_reason === 'max_tokens' || message.stop_reason === 'refusal') {
+  // Anything other than a finished turn. Checked BEFORE a single field is
+  // read out of the response, because a truncated turn can carry a
+  // function_call whose arguments are cut off mid-field, and a partial
+  // argument object parses as a plausible one rather than as an error.
+  //
+  // `failed` and `cancelled` are in here too, and they are the reason this is
+  // not a bare `=== 'incomplete'`. A failed turn has no output at all, so it
+  // would have fallen through to the no-tool-call branch below and come back
+  // as "I could not work out what to do with that" -- blaming the person's
+  // phrasing for the provider's outage.
+  if (response.status && response.status !== 'completed') {
+    console.error('[assistant] unusable response', {
+      status: response.status,
+      reason: response.incomplete_details?.reason,
+    })
     return NextResponse.json({
       kind: 'reply',
       text: 'I could not finish working that out. Try saying it more simply, or use the normal screens.',
-      usage: usageOf(message),
+      usage: usageOf(response),
     })
   }
 
-  const toolUse = message.content.find((b: any) => b.type === 'tool_use') as any
-  const said = message.content
-    .filter((b: any) => b.type === 'text')
-    .map((b: any) => b.text)
+  const output: any[] = Array.isArray(response.output) ? response.output : []
+  const toolCall = output.find((item) => item?.type === 'function_call')
+
+  // Whatever the model said in words. A refusal arrives as its own content
+  // part rather than as an error or an exception, so it is collected here too
+  // -- otherwise a refused request would read as the model saying nothing.
+  const said = output
+    .filter((item) => item?.type === 'message')
+    .flatMap((item) => (Array.isArray(item.content) ? item.content : []))
+    .map((part: any) => textOf(part))
+    .filter(Boolean)
     .join(' ')
     .trim()
 
   // No tool call: the model chose to answer or to ask. That is a valid outcome
   // and must not be dressed up as a failure.
-  if (!toolUse) {
+  if (!toolCall) {
     return NextResponse.json({
       kind: 'reply',
       text: said || 'I could not work out what to do with that. Try naming the task, the client, or a date.',
-      usage: usageOf(message),
+      usage: usageOf(response),
     })
   }
 
-  const parsed = parseToolCall(toolUse.name, toolUse.input, selected.known)
+  // `arguments` is a JSON STRING on this API, not an object. The previous
+  // provider's SDK handed over a parsed object and this one does not, so the
+  // parse is ours to do -- and ours to survive. A model that stops mid-object
+  // produces a string JSON.parse throws on, and an uncaught throw here would
+  // become an opaque 500 on a feature whose entire promise is that it tells
+  // you what went wrong.
+  let args: unknown
+  try {
+    args = JSON.parse(toolCall.arguments || '{}')
+  } catch {
+    console.error('[assistant] tool arguments did not parse', { name: toolCall.name })
+    return NextResponse.json({
+      kind: 'reply',
+      text: 'I could not work out the details of that. Try saying it more simply.',
+      usage: usageOf(response),
+    })
+  }
+
+  const parsed = parseToolCall(toolCall.name, args, selected.known)
   if (!parsed.ok) {
     // The model proposed something that did not survive validation — most
     // often an id for a client it was not shown. Turn it into a question,
@@ -278,7 +343,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({
       kind: 'reply',
       text: said ? `${said} (${parsed.error})` : parsed.error,
-      usage: usageOf(message),
+      usage: usageOf(response),
     })
   }
 
@@ -292,16 +357,38 @@ export async function POST(request: NextRequest) {
     needsConfirmation: !isReadOnly(action),
     request: toRequest(action),
     note: said || null,
-    usage: usageOf(message),
+    usage: usageOf(response),
   })
 }
 
-/** Returned so the cost of the feature is observable rather than guessed at. */
-function usageOf(message: any) {
+/**
+ * One content part as text.
+ *
+ * Refusals are deliberately treated as something the model said. They are not
+ * errors and they are not empty: showing the refusal is more use to the person
+ * than a generic "I could not work out what to do with that".
+ */
+function textOf(part: any): string {
+  if (part?.type === 'output_text' && typeof part.text === 'string') return part.text
+  if (part?.type === 'refusal'     && typeof part.refusal === 'string') return part.refusal
+  return ''
+}
+
+/**
+ * Returned so the cost of the feature is observable rather than guessed at.
+ *
+ * The shape of this object is unchanged on purpose -- the panel reads these
+ * four keys -- but every source field had to be remapped. `cache_read` in
+ * particular is nested a level deeper here, and reading the old flat name
+ * would have quietly reported zero cache hits for ever: a number that looks
+ * like a finding rather than like a bug.
+ */
+function usageOf(response: any) {
+  const u = response?.usage
   return {
-    input:        message?.usage?.input_tokens ?? 0,
-    output:       message?.usage?.output_tokens ?? 0,
-    cache_read:   message?.usage?.cache_read_input_tokens ?? 0,
-    cache_write:  message?.usage?.cache_creation_input_tokens ?? 0,
+    input:        u?.input_tokens  ?? 0,
+    output:       u?.output_tokens ?? 0,
+    cache_read:   u?.input_tokens_details?.cached_tokens     ?? 0,
+    cache_write:  u?.input_tokens_details?.cache_write_tokens ?? 0,
   }
 }
