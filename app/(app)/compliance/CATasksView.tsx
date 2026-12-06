@@ -7,6 +7,7 @@ import { fmtDate, isOverdue, localDayStr } from '@/lib/utils/format'
 import { toast } from '@/store/appStore'
 import { saveTask, removeTask, saveManyTasks } from '@/lib/tasks/mutate'
 import { MultiPillSelect } from '@/components/filters/MultiPillSelect'
+import { useEscapeToClose } from '@/lib/hooks/useEscapeToClose'
 
 /* ── Types ─────────────────────────────────────────────────────── */
 interface CATask {
@@ -95,6 +96,9 @@ export function CATasksView({ userRole, currentUserId, members, clients }: Props
     newApproverName?: string | null
   } | null>(null)
   const [masterUpdating,  setMasterUpdating]  = useState(false)
+  // Same contract as this dialog's backdrop click, including the guard —
+  // Escape must not walk out of an update that is already running.
+  useEscapeToClose(!!masterUpdatePrompt && !masterUpdating, () => setMasterUpdatePrompt(null))
 
   // Deferred actions: run after the task detail panel closes so the user can
   // make multiple field changes (e.g. assignee + approver) without interruption.

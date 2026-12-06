@@ -191,7 +191,7 @@ export function InlineTaskRow({
             background: 'transparent', color: 'var(--text-primary)',
           }}
         />
-        <button
+        <button aria-label="Discard this task" title="Discard this task"
           onClick={reset}
           style={{
             background: 'none', border: 'none', cursor: 'pointer',

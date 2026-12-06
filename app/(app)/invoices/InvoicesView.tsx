@@ -4,6 +4,7 @@ import { Plus, X, DollarSign, Receipt, ChevronDown, Trash2, Edit3, Eye, Check, S
 import { toast } from '@/store/appStore'
 import type { Invoice, InvoiceStatus } from '@/types'
 import { INVOICE_STATUS_CONFIG as STATUS_CFG } from '@/types'
+import { useEscapeToClose } from '@/lib/hooks/useEscapeToClose'
 
 interface Client { id: string; name: string; color: string }
 interface ClientGroupOption { id: string; name: string; color: string }
@@ -95,6 +96,10 @@ function InvoiceModal({ clients, companyCodes, groups = [], invoice, onClose, on
   const [unbilledTasks,   setUnbilledTasks]   = useState<any[]>([])
   const [loadingTasks,    setLoadingTasks]    = useState(false)
   const [saving,          setSaving]          = useState(false)
+  // Matches this modal's existing backdrop-click dismissal, guarded so it
+  // cannot walk out of a save in flight. (Backdrop click already discards
+  // unsaved input here; that is pre-existing and tracked separately.)
+  useEscapeToClose(!saving, onClose)
 
   const { subtotal, gst_amount, total } = calcTotals(items, gstRate, discountAmount)
 
@@ -195,7 +200,7 @@ function InvoiceModal({ clients, companyCodes, groups = [], invoice, onClose, on
           <h2 style={{ fontSize: 15, fontWeight: 700, color: 'var(--text-primary)', flex: 1 }}>
             {isEdit ? 'Edit invoice' : 'New invoice'}
           </h2>
-          <button onClick={onClose}
+          <button aria-label="Close" title="Close" onClick={onClose}
             style={{ background: 'none', border: 'none', cursor: 'pointer',
               color: 'var(--text-muted)', display: 'flex', padding: 4, borderRadius: 6 }}>
             <X style={{ width: 16, height: 16 }}/>
@@ -611,7 +616,7 @@ function DrawerShell({ children, onClose }: { children: React.ReactNode; onClose
         <style>{`@keyframes slideInRight { from { transform: translateX(40px); opacity:0 } to { transform: translateX(0); opacity:1 } }`}</style>
         <div style={{ padding: '14px 20px', borderBottom:'1px solid var(--border)',
           display:'flex', alignItems:'center', justifyContent:'flex-end', flexShrink:0 }}>
-          <button onClick={onClose}
+          <button aria-label="Close" title="Close" onClick={onClose}
             style={{ background:'none', border:'none', cursor:'pointer',
               color:'var(--text-muted)', display:'flex', padding:4, borderRadius:6 }}>
             <X style={{ width:16, height:16 }}/>
@@ -878,6 +883,7 @@ function CompanyCodesModal({ codes, onClose, onChanged }: {
   const [editing, setEditing] = useState<CompanyCode | null>(null)
   const [adding,  setAdding]  = useState(false)
   const [saving,  setSaving]  = useState(false)
+  useEscapeToClose(!saving, onClose)
 
   // Form state (shared for add + edit)
   const empty = { label: '', group_name: '', gstin: '', pan: '', cin: '', address: '', is_default: false }
@@ -967,7 +973,7 @@ function CompanyCodesModal({ codes, onClose, onChanged }: {
           <h2 style={{ fontSize: 15, fontWeight: 700, color: 'var(--text-primary)', flex: 1 }}>
             Company codes
           </h2>
-          <button onClick={onClose}
+          <button aria-label="Close" title="Close" onClick={onClose}
             style={{ background: 'none', border: 'none', cursor: 'pointer',
               color: 'var(--text-muted)', display: 'flex', padding: 4, borderRadius: 6 }}>
             <X style={{ width: 16, height: 16 }}/>

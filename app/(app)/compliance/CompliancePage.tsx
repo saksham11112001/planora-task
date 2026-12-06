@@ -584,7 +584,7 @@ export function CompliancePage() {
                                         fontSize:11, fontWeight:600, cursor:'pointer', fontFamily:'inherit' }}>
                                       <Check style={{ width:11, height:11 }}/> Save
                                     </button>
-                                    <button onClick={cancelEdit}
+                                    <button aria-label="Cancel editing" title="Cancel editing" onClick={cancelEdit}
                                       style={{ padding:'5px 8px', borderRadius:6,
                                         border:'1px solid var(--border)', background:'var(--surface)',
                                         color:'var(--text-muted)', fontSize:11, cursor:'pointer', fontFamily:'inherit' }}>

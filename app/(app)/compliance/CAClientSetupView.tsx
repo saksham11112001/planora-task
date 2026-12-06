@@ -8,6 +8,7 @@ import { financialYearOf } from '@/lib/ca/financialYear'
 import { todayInCountry } from '@/lib/locale/countries'
 import { trackEvent } from '@/components/analytics/PostHogProvider'
 import { EVENTS, safeProps } from '@/lib/analytics/events'
+import { useEscapeToClose } from '@/lib/hooks/useEscapeToClose'
 
 /* ─── Types ───────────────────────────────────────────────────── */
 
@@ -113,7 +114,7 @@ function AddClientModal({ onClose, onCreated }: AddClientModalProps) {
       >
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 20 }}>
           <span style={{ fontSize: 15, fontWeight: 700, color: 'var(--text-primary)' }}>Add new client</span>
-          <button onClick={onClose} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', display: 'flex', alignItems: 'center' }}>
+          <button aria-label="Close" title="Close" onClick={onClose} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', display: 'flex', alignItems: 'center' }}>
             <X style={{ width: 18, height: 18 }} />
           </button>
         </div>
@@ -363,6 +364,7 @@ export function CAClientSetupView({ userRole, financialYear = financialYearOf(to
   const [loadingTasks,   setLoadingTasks]   = useState(false)
   const [propagateModal, setPropagateModal] = useState<PropagateChange[] | null>(null)
   const [propagating,    setPropagating]    = useState(false)
+  useEscapeToClose(!!propagateModal && !propagating, () => setPropagateModal(null))
 
   /* Bulk fields */
   const [bulkAssignee,   setBulkAssignee]   = useState('')
@@ -382,6 +384,7 @@ export function CAClientSetupView({ userRole, financialYear = financialYearOf(to
   const [bulkTaskIds,    setBulkTaskIds]    = useState<Set<string>>(new Set())
   const [bulkTaskSearch, setBulkTaskSearch] = useState('')
   const [bulkAssigning,  setBulkAssigning]  = useState(false)
+  useEscapeToClose(showBulkAssign && !bulkAssigning, () => setShowBulkAssign(false))
   /* Defaults applied to every row created by the bulk assign. Left blank they
      stay unset, which is the safe reading of "just give them the task". */
   const [bulkAsgAssignee,  setBulkAsgAssignee]  = useState('')

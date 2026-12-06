@@ -5,6 +5,7 @@ import {
   Percent, Gift, X, Search, RefreshCw,
 } from 'lucide-react'
 import { toast } from '@/store/appStore'
+import { useEscapeToClose } from '@/lib/hooks/useEscapeToClose'
 
 /* ─── Types ────────────────────────────────────────────────────── */
 interface CouponRedemptionCount {
@@ -104,6 +105,7 @@ export function CouponsView({ initialCoupons }: Props) {
   const [search,     setSearch]     = useState('')
   const [filterType, setFilterType] = useState<string>('all')
   const [showCreate, setShowCreate] = useState(false)
+  useEscapeToClose(showCreate, () => setShowCreate(false))
   const [form,       setForm]       = useState<FormState>({ ...BLANK })
   const [saving,     setSaving]     = useState(false)
   const [copied,     setCopied]     = useState<string | null>(null)

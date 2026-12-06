@@ -197,7 +197,7 @@ export function DocumentTypesForm({ initialTypes, masterTaskNames }: Props) {
             <span style={{ fontSize: '14px', fontWeight: 700, color: 'var(--text-primary)' }}>
               {adding ? '+ New document type' : 'Edit document type'}
             </span>
-            <button onClick={cancelForm} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', padding: '2px' }}>
+            <button aria-label="Cancel" title="Cancel" onClick={cancelForm} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', padding: '2px' }}>
               <X size={16} />
             </button>
           </div>

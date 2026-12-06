@@ -2,6 +2,7 @@
 import { useState } from 'react'
 import { X, Plus, Building2, ShieldCheck, Loader2 } from 'lucide-react'
 import { toast } from '@/store/appStore'
+import { useEscapeToClose } from '@/lib/hooks/useEscapeToClose'
 
 const COLORS = ['#0d9488','#7c3aed','#0891b2','#ea580c','#16a34a','#db2777','#ca8a04','#6366f1']
 
@@ -11,6 +12,8 @@ interface Props {
 }
 
 export function QuickAddClientModal({ onClose, onCreated }: Props) {
+  // The parent mounts this only while it is open, so Escape is always live.
+  useEscapeToClose(true, onClose)
   const [gstin,      setGstin]      = useState('')
   const [gstLooking, setGstLooking] = useState(false)
   const [gstInfo,    setGstInfo]    = useState<{ pan?: string; state?: string; gst_status?: string | null } | null>(null)
@@ -85,7 +88,7 @@ export function QuickAddClientModal({ onClose, onCreated }: Props) {
               <p style={{ fontSize:11,color:'var(--text-muted)',margin:0 }}>Quick create — edit details later</p>
             </div>
           </div>
-          <button onClick={onClose} style={{ background:'none',border:'none',cursor:'pointer',color:'var(--text-muted)',display:'flex',padding:2 }}>
+          <button aria-label="Close" title="Close" onClick={onClose} style={{ background:'none',border:'none',cursor:'pointer',color:'var(--text-muted)',display:'flex',padding:2 }}>
             <X style={{ width:15,height:15 }}/>
           </button>
         </div>

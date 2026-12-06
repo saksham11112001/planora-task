@@ -1,6 +1,7 @@
 'use client'
 
 import { useState } from 'react'
+import { useEscapeToClose } from '@/lib/hooks/useEscapeToClose'
 
 /**
  * Record a declaration the vendor sent outside the form.
@@ -50,6 +51,11 @@ export function RecordOfflineModal({ vendor, periodEnd, periodLabel, onClose, on
   const [declarant, setDeclarant]   = useState('')
   const [note, setNote]             = useState('')
   const [saving, setSaving]         = useState(false)
+
+  // Not while saving: this is the one place a half-written declaration exists
+  // only on screen, and a stray Escape mid-write would discard what the office
+  // just keyed in from the vendor's email.
+  useEscapeToClose(!saving, onClose)
 
   async function save() {
     if (!periodEnd) { onError('No reporting period selected'); return }

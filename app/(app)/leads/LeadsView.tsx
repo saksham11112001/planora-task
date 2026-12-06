@@ -7,6 +7,7 @@ import {
   openPipeline, weightedPipeline,
   type Lead, type LeadStage,
 } from '@/lib/crm'
+import { useEscapeToClose } from '@/lib/hooks/useEscapeToClose'
 
 interface Member { id: string; name: string }
 interface Perms {
@@ -268,6 +269,7 @@ function LeadDetail({
 }) {
   const [activities, setActivities] = useState<Activity[]>([])
   const [note, setNote] = useState('')
+  useEscapeToClose(!busy, onClose)
   const [kind, setKind] = useState('note')
   const [saving, setSaving] = useState(false)
 

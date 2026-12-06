@@ -8,6 +8,7 @@ import { toast }      from '@/store/appStore'
 import { fmtDate, localDayStr } from '@/lib/utils/format'
 import { UserPermissionsPanel } from '../settings/members/UserPermissionsPanel'
 import type { RolePermissions } from '@/lib/hooks/useOrgSettings'
+import { useEscapeToClose } from '@/lib/hooks/useEscapeToClose'
 
 const ROLES = ['admin','manager','member','viewer'] as const
 const ROLE_DESC: Record<string, string> = {
@@ -102,6 +103,7 @@ export function TeamView({ members: initialMembers, canManage, isAdmin = false, 
   const [removingId,  setRemovingId]  = useState<string | null>(null)
   const [removeConfirm, setRemoveConfirm] = useState<string | null>(null)
   const [editingMember, setEditingMember] = useState<Member | null>(null)
+  useEscapeToClose(!!editingMember, () => setEditingMember(null))
   const [editName,      setEditName]      = useState('')
   const [editPhone,     setEditPhone]     = useState('')
   const [editSaving,    setEditSaving]    = useState(false)

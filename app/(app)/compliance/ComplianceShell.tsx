@@ -13,6 +13,7 @@ import { TaskDetailPanel } from '@/components/tasks/TaskDetailPanel'
 import { toast } from '@/store/appStore'
 import { saveTask } from '@/lib/tasks/mutate'
 import type { Task } from '@/types'
+import { useEscapeToClose } from '@/lib/hooks/useEscapeToClose'
 
 interface Props { userRole: string; currentUserId: string }
 
@@ -104,6 +105,7 @@ function CAKanbanView({ userRole, currentUserId }: { userRole: string; currentUs
   const [allBoards,     setAllBoards]     = useState<Record<string, Record<string, 'active' | 'paused'>>>({})
   const [selTask,       setSelTask]       = useState<Task | null>(null)
   const [selUpcoming,   setSelUpcoming]   = useState<KanbanTask | null>(null)
+  useEscapeToClose(!!selUpcoming, () => setSelUpcoming(null))
   const [selUpcomingClientId, setSelUpcomingClientId] = useState<string | null>(null)
   // raw CA tasks per client — used for history lookup
   const [rawTasksByClient, setRawTasksByClient] = useState<Record<string, any[]>>({})
@@ -117,6 +119,7 @@ function CAKanbanView({ userRole, currentUserId }: { userRole: string; currentUs
     fields: { assignee_id?: string | null; approver_id?: string | null }
   } | null>(null)
   const [propagating, setPropagating] = useState(false)
+  useEscapeToClose(!!propagateModal && !propagating, () => setPropagateModal(null))
 
   async function handlePropagate() {
     if (!propagateModal) return

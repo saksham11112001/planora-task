@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom'
 import { X, RotateCcw, Save, Info } from 'lucide-react'
 import { toast } from '@/store/appStore'
 import type { RolePermissions } from '@/lib/hooks/useOrgSettings'
+import { useEscapeToClose } from '@/lib/hooks/useEscapeToClose'
 
 // ─── Feature catalogue (mirrors PermissionsView.tsx) ─────────────────────────
 
@@ -154,6 +155,7 @@ export function UserPermissionsPanel({
     return init
   })
   const [saving, setSaving] = useState(false)
+  useEscapeToClose(!saving, onClose)
 
   // Resolve what value will actually be used for a key (override → role default → hardcoded)
   function resolvedValue(key: string): boolean {
@@ -246,7 +248,7 @@ export function UserPermissionsPanel({
               )}
             </p>
           </div>
-          <button onClick={onClose}
+          <button aria-label="Close" title="Close" onClick={onClose}
             style={{ width: 28, height: 28, borderRadius: 8, border: 'none',
               background: 'var(--surface-subtle, #f8fafc)', cursor: 'pointer',
               display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#94a3b8' }}>

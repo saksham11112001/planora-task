@@ -19,6 +19,7 @@ import { useAppStore }   from '@/store/appStore'
 import { toast }         from '@/store/appStore'
 import { PlanBadge }     from '@/components/ui/Badge'
 import { useOrgSettings } from '@/lib/hooks/useOrgSettings'
+import { useEscapeToClose } from '@/lib/hooks/useEscapeToClose'
 
 interface Project { id: string; name: string; color: string; status?: string }
 
@@ -32,6 +33,9 @@ let _countCacheTime = 0
 const COUNT_CACHE_TTL = 45_000
 
 export function Sidebar({ onClose }: { onClose?: () => void } = {}) {
+  // onClose is only passed for the mobile drawer; on desktop there is
+  // nothing to dismiss, so the hook stays inactive.
+  useEscapeToClose(!!onClose, () => onClose?.())
   const pathname    = usePathname()
   const router      = useRouter()
   const { session } = useAppStore()
@@ -192,7 +196,7 @@ export function Sidebar({ onClose }: { onClose?: () => void } = {}) {
           </button>
           <PlanBadge plan={plan}/>
           {onClose && (
-            <button onClick={onClose}
+            <button aria-label="Close menu" title="Close menu" onClick={onClose}
               style={{ background: 'none', border: 'none', color: 'rgba(255,255,255,0.4)',
                 cursor: 'pointer', padding: 2, display: 'flex', alignItems: 'center', flexShrink: 0 }}>
               <X className="h-4 w-4"/>

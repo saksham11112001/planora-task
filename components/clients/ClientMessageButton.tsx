@@ -1,5 +1,6 @@
 'use client'
 import { useState } from 'react'
+import { useEscapeToClose } from '@/lib/hooks/useEscapeToClose'
 
 interface Props {
   clientName: string
@@ -50,6 +51,7 @@ const TEMPLATES: Template[] = [
 
 export function ClientMessageButton({ clientName, clientPhone, clientEmail, taskTitle, dueDate }: Props) {
   const [open, setOpen] = useState(false)
+  useEscapeToClose(open, () => setOpen(false))
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null)
 
   const vars = {

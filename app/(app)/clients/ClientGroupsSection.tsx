@@ -3,6 +3,7 @@ import { useState, useMemo } from 'react'
 import { Plus, X, Pencil, Trash2, Users2, Building2, Check, ChevronRight, Search } from 'lucide-react'
 import { mutateJson, mutateMany, batchFailureMessage } from '@/lib/http/mutate'
 import { toast } from '@/store/appStore'
+import { useEscapeToClose } from '@/lib/hooks/useEscapeToClose'
 
 type Group = { id: string; name: string; color: string; notes: string | null }
 type Client = { id: string; name: string; color: string; status: string; group_id: string | null }
@@ -23,6 +24,8 @@ export function ClientGroupsSection({ initialGroups, allClients, canManage }: Pr
   const [groups,     setGroups]     = useState<Group[]>(initialGroups)
   const [clients,    setClients]    = useState<Client[]>(allClients)
   const [panelGroup, setPanelGroup] = useState<Group | null>(null)
+  // Escape backs out of the group panel, as it does everywhere else now.
+  useEscapeToClose(!!panelGroup, () => setPanelGroup(null))
   const [showCreate, setShowCreate] = useState(false)
   const [editingId,  setEditingId]  = useState<string | null>(null)
 

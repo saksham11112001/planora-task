@@ -1248,7 +1248,7 @@ function AddTaskModal({
           <h3 style={{ margin: 0, fontSize: 17, fontWeight: 700, color: 'var(--text-primary)' }}>
             Add Custom Task
           </h3>
-          <button onClick={onClose} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', display: 'flex', alignItems: 'center' }}>
+          <button aria-label="Close" title="Close" onClick={onClose} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', display: 'flex', alignItems: 'center' }}>
             <X size={20} />
           </button>
         </div>
@@ -1620,7 +1620,7 @@ function TaskRow({
                 }}
                 autoFocus
               />
-              <button onClick={commitName} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#0d9488' }}>
+              <button aria-label="Save name" title="Save name" onClick={commitName} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#0d9488' }}>
                 <Check size={14} />
               </button>
             </>

@@ -273,7 +273,7 @@ export function InlineOneTimeTask({ members, clients, currentUserId, onCreated, 
             <Sparkles style={{ width: 14, height: 14 }}/>
           </button>
         )}
-        <button onClick={reset} style={{ background: 'none', border: 'none', cursor: 'pointer',
+        <button aria-label="Discard this task" title="Discard this task" onClick={reset} style={{ background: 'none', border: 'none', cursor: 'pointer',
           color: 'var(--text-muted)', display: 'flex', padding: 2, borderRadius: 4 }}>
           <X style={{ width: 13, height: 13 }} />
         </button>
