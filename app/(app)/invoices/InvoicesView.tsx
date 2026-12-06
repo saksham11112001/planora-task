@@ -1,10 +1,11 @@
 'use client'
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { Plus, X, DollarSign, Receipt, ChevronDown, Trash2, Edit3, Eye, Check, Send, AlertCircle, Search, Filter, Building2, Star } from 'lucide-react'
 import { toast, confirmAction} from '@/store/appStore'
 import type { Invoice, InvoiceStatus } from '@/types'
 import { INVOICE_STATUS_CONFIG as STATUS_CFG } from '@/types'
 import { useEscapeToClose } from '@/lib/hooks/useEscapeToClose'
+import { useDismissGuard } from '@/lib/hooks/useDismissGuard'
 
 interface Client { id: string; name: string; color: string }
 interface ClientGroupOption { id: string; name: string; color: string }
@@ -96,10 +97,23 @@ function InvoiceModal({ clients, companyCodes, groups = [], invoice, onClose, on
   const [unbilledTasks,   setUnbilledTasks]   = useState<any[]>([])
   const [loadingTasks,    setLoadingTasks]    = useState(false)
   const [saving,          setSaving]          = useState(false)
-  // Matches this modal's existing backdrop-click dismissal, guarded so it
-  // cannot walk out of a save in flight. (Backdrop click already discards
-  // unsaved input here; that is pre-existing and tracked separately.)
-  useEscapeToClose(!saving, onClose)
+  // An invoice is the most typing anyone does in this app, and Escape or a
+  // stray click outside used to bin all of it without a word. Compare the form
+  // against how it looked on arrival rather than against empty, so editing an
+  // existing invoice is judged on what actually changed.
+  //
+  // `gstin` is deliberately left out: the effect above autofills it from the
+  // selected company code just after mount, so including it would mark an
+  // untouched form dirty and prompt on every dismissal -- which is how people
+  // learn to click through prompts without reading them.
+  const signature = JSON.stringify({
+    recipientType, groupId, clientId, title, issueDate, dueDate, notes,
+    gstRate, discountAmount, selectedCodeId,
+    items: items.map(i => [i.desc, i.qty, i.price, i.task_id ?? null]),
+  })
+  const arrivedAs = useRef(signature)
+  const requestClose = useDismissGuard(signature !== arrivedAs.current, onClose)
+  useEscapeToClose(!saving, requestClose)
 
   const { subtotal, gst_amount, total } = calcTotals(items, gstRate, discountAmount)
 
@@ -186,7 +200,7 @@ function InvoiceModal({ clients, companyCodes, groups = [], invoice, onClose, on
       position: 'fixed', inset: 0, zIndex: 200,
       background: 'rgba(0,0,0,0.45)', backdropFilter: 'blur(2px)',
       display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px',
-    }} onClick={e => { if (e.target === e.currentTarget) onClose() }}>
+    }} onClick={e => { if (e.target === e.currentTarget) requestClose() }}>
       <div style={{
         background: 'var(--surface)', borderRadius: 14,
         boxShadow: '0 20px 60px rgba(0,0,0,0.2)',
@@ -883,11 +897,30 @@ function CompanyCodesModal({ codes, onClose, onChanged }: {
   const [editing, setEditing] = useState<CompanyCode | null>(null)
   const [adding,  setAdding]  = useState(false)
   const [saving,  setSaving]  = useState(false)
-  useEscapeToClose(!saving, onClose)
 
   // Form state (shared for add + edit)
   const empty = { label: '', group_name: '', gstin: '', pan: '', cin: '', address: '', is_default: false }
   const [form, setForm] = useState<typeof empty>(empty)
+
+  // The form only exists while adding or editing, and openEdit seeds it from
+  // the stored code -- so compare against that rather than against blank, or
+  // opening an existing code to look at it would count as unsaved work.
+  const baseline = editing
+    ? {
+        label:      editing.label,
+        group_name: editing.group_name ?? '',
+        gstin:      editing.gstin ?? '',
+        pan:        editing.pan ?? '',
+        cin:        editing.cin ?? '',
+        address:    editing.address ?? '',
+        is_default: editing.is_default,
+      }
+    : empty
+  const formOpen = adding || !!editing
+  const dirty = formOpen
+    && (Object.keys(empty) as (keyof typeof empty)[]).some(k => form[k] !== baseline[k])
+  const requestClose = useDismissGuard(dirty, onClose)
+  useEscapeToClose(!saving, requestClose)
 
   function openAdd() {
     setForm(empty)
@@ -965,7 +998,7 @@ function CompanyCodesModal({ codes, onClose, onChanged }: {
     <div style={{ position: 'fixed', inset: 0, zIndex: 200,
       background: 'rgba(0,0,0,0.45)', backdropFilter: 'blur(2px)',
       display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}
-      onClick={e => { if (e.target === e.currentTarget) onClose() }}>
+      onClick={e => { if (e.target === e.currentTarget) requestClose() }}>
       <div style={{ background: 'var(--surface)', borderRadius: 14,
         boxShadow: '0 20px 60px rgba(0,0,0,0.2)',
         width: '100%', maxWidth: 640, maxHeight: '88vh',

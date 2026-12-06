@@ -4,6 +4,7 @@ import { Plus, X, Pencil, Trash2, Users2, Building2, Check, ChevronRight, Search
 import { mutateJson, mutateMany, batchFailureMessage } from '@/lib/http/mutate'
 import { toast, confirmAction} from '@/store/appStore'
 import { useEscapeToClose } from '@/lib/hooks/useEscapeToClose'
+import { useDismissGuard } from '@/lib/hooks/useDismissGuard'
 
 type Group = { id: string; name: string; color: string; notes: string | null }
 type Client = { id: string; name: string; color: string; status: string; group_id: string | null }
@@ -24,8 +25,6 @@ export function ClientGroupsSection({ initialGroups, allClients, canManage }: Pr
   const [groups,     setGroups]     = useState<Group[]>(initialGroups)
   const [clients,    setClients]    = useState<Client[]>(allClients)
   const [panelGroup, setPanelGroup] = useState<Group | null>(null)
-  // Escape backs out of the group panel, as it does everywhere else now.
-  useEscapeToClose(!!panelGroup, () => setPanelGroup(null))
   const [showCreate, setShowCreate] = useState(false)
   const [editingId,  setEditingId]  = useState<string | null>(null)
 
@@ -44,6 +43,18 @@ export function ClientGroupsSection({ initialGroups, allClients, canManage }: Pr
 
   // ── panel add-clients search ───────────────────────────────────────────
   const [panelSearch, setPanelSearch] = useState('')
+
+  // Escape backs out of the group panel, as it does everywhere else now --
+  // but asks first if the rename form is open with changes in it. Reopening
+  // the panel re-seeds these from the stored group, so closing really does
+  // lose the edit. The add-clients search box above is not worth a prompt.
+  const panelDirty = !!panelGroup && editingId === panelGroup.id && (
+    eName  !== panelGroup.name ||
+    eNotes !== (panelGroup.notes ?? '') ||
+    eColor !== panelGroup.color
+  )
+  const closePanel = useDismissGuard(panelDirty, () => setPanelGroup(null))
+  useEscapeToClose(!!panelGroup, closePanel)
 
   function openPanel(g: Group) {
     setPanelGroup(g)
@@ -426,7 +437,7 @@ export function ClientGroupsSection({ initialGroups, allClients, canManage }: Pr
           position: 'fixed', inset: 0, zIndex: 300,
           background: 'rgba(0,0,0,0.4)', backdropFilter: 'blur(2px)',
           display: 'flex', justifyContent: 'flex-end',
-        }} onClick={e => { if (e.target === e.currentTarget) setPanelGroup(null) }}>
+        }} onClick={e => { if (e.target === e.currentTarget) closePanel() }}>
           <div style={{
             width: '100%', maxWidth: 480, height: '100%',
             background: 'var(--surface)', boxShadow: '-8px 0 40px rgba(0,0,0,0.15)',

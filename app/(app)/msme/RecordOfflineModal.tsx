@@ -2,6 +2,7 @@
 
 import { useState } from 'react'
 import { useEscapeToClose } from '@/lib/hooks/useEscapeToClose'
+import { useDismissGuard } from '@/lib/hooks/useDismissGuard'
 
 /**
  * Record a declaration the vendor sent outside the form.
@@ -55,7 +56,16 @@ export function RecordOfflineModal({ vendor, periodEnd, periodLabel, onClose, on
   // Not while saving: this is the one place a half-written declaration exists
   // only on screen, and a stray Escape mid-write would discard what the office
   // just keyed in from the vendor's email.
-  useEscapeToClose(!saving, onClose)
+  // Three of these fields arrive pre-filled from the vendor, so "typed
+  // something" means differing from what was there, not merely non-empty.
+  const dirty = !!(
+    amount.trim() || declarant.trim() || note.trim() || !isMsme ||
+    udyam    !== (vendor.udyam_number ?? '') ||
+    category !== (vendor.msme_category ?? '') ||
+    nature   !== (vendor.nature_of_business ?? '')
+  )
+  const requestClose = useDismissGuard(dirty, onClose)
+  useEscapeToClose(!saving, requestClose)
 
   async function save() {
     if (!periodEnd) { onError('No reporting period selected'); return }
@@ -98,7 +108,7 @@ export function RecordOfflineModal({ vendor, periodEnd, periodLabel, onClose, on
 
   return (
     <div
-      onClick={onClose}
+      onClick={requestClose}
       style={{
         position: 'fixed', inset: 0, zIndex: 1000, background: 'rgba(15,23,42,0.45)',
         display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16,

@@ -9,6 +9,7 @@ import { fmtDate, localDayStr } from '@/lib/utils/format'
 import { UserPermissionsPanel } from '../settings/members/UserPermissionsPanel'
 import type { RolePermissions } from '@/lib/hooks/useOrgSettings'
 import { useEscapeToClose } from '@/lib/hooks/useEscapeToClose'
+import { useDismissGuard } from '@/lib/hooks/useDismissGuard'
 
 const ROLES = ['admin','manager','member','viewer'] as const
 const ROLE_DESC: Record<string, string> = {
@@ -103,10 +104,18 @@ export function TeamView({ members: initialMembers, canManage, isAdmin = false, 
   const [removingId,  setRemovingId]  = useState<string | null>(null)
   const [removeConfirm, setRemoveConfirm] = useState<string | null>(null)
   const [editingMember, setEditingMember] = useState<Member | null>(null)
-  useEscapeToClose(!!editingMember, () => setEditingMember(null))
   const [editName,      setEditName]      = useState('')
   const [editPhone,     setEditPhone]     = useState('')
   const [editSaving,    setEditSaving]    = useState(false)
+
+  // Both fields arrive seeded from the member, so dirty means changed, not
+  // filled -- opening someone's details to read them is not unsaved work.
+  const editDirty = !!editingMember && (
+    editName  !== editingMember.name ||
+    editPhone !== (editingMember.phone_number ?? '')
+  )
+  const closeEdit = useDismissGuard(editDirty, () => setEditingMember(null))
+  useEscapeToClose(!!editingMember, closeEdit)
   const [showHeatmap, setShowHeatmap] = useState(false)
 
   // ── Leaderboard data ─────────────────────────────────────────────────────
@@ -724,7 +733,7 @@ export function TeamView({ members: initialMembers, canManage, isAdmin = false, 
             background: 'rgba(0,0,0,0.4)', backdropFilter: 'blur(2px)',
             display: 'flex', alignItems: 'center', justifyContent: 'center',
           }}
-            onClick={() => !editSaving && setEditingMember(null)}>
+            onClick={() => !editSaving && closeEdit()}>
             <div onClick={e => e.stopPropagation()}
               style={{
                 background: 'var(--surface)', borderRadius: 14,

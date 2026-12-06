@@ -9,7 +9,9 @@
  */
 import { test, describe } from 'node:test'
 import assert from 'node:assert/strict'
-import { splitQuestion, normaliseConfirm, flattenForNative } from '../lib/ui/confirmRequest.ts'
+
+const BLANK_LINE = String.fromCharCode(10, 10)
+import { splitQuestion, normaliseConfirm, flattenForNative, DISCARD_CONFIRM } from '../lib/ui/confirmRequest.ts'
 
 describe('splitQuestion', () => {
   test('splits a real message from the app into question and consequence', () => {
@@ -119,5 +121,36 @@ describe('flattenForNative — the no-host fallback', () => {
 
   test('a bodyless confirm flattens to just the question', () => {
     assert.equal(flattenForNative(normaliseConfirm({ title: 'Delete this?' })), 'Delete this?')
+  })
+})
+
+describe('DISCARD_CONFIRM — the unsaved-changes wording', () => {
+  test('the cancel button protects the work, and says so', () => {
+    // "Cancel" on a discard prompt is ambiguous -- cancel the closing, or
+    // cancel the form? -- and the ambiguous word would sit on the button that
+    // keeps the typing.
+    const n = normaliseConfirm(DISCARD_CONFIRM)
+    assert.equal(n.cancelLabel, 'Keep editing')
+    assert.notEqual(n.cancelLabel, 'Cancel')
+  })
+
+  test('the button that throws the work away is labelled and styled as such', () => {
+    const n = normaliseConfirm(DISCARD_CONFIRM)
+    assert.equal(n.confirmLabel, 'Discard')
+    assert.equal(n.destructive, true)
+  })
+
+  test('it carries a body, so the fallback dialog still explains itself', () => {
+    const n = normaliseConfirm(DISCARD_CONFIRM)
+    assert.ok(n.body && n.body.length > 0)
+    assert.match(flattenForNative(n), /has been saved yet/)
+  })
+
+  test('it survives the no-host path with both halves intact', () => {
+    // A route group that does not mount the host falls back to window.confirm,
+    // and the question has to still make sense there.
+    const s = flattenForNative(normaliseConfirm(DISCARD_CONFIRM))
+    assert.match(s, /Discard what you have typed\?/)
+    assert.ok(s.includes(BLANK_LINE))
   })
 })

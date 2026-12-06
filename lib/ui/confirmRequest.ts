@@ -89,3 +89,19 @@ export function normaliseConfirm(input: ConfirmInput): NormalisedConfirm {
 export function flattenForNative(n: NormalisedConfirm): string {
   return n.body ? `${n.title}\n\n${n.body}` : n.title
 }
+
+/**
+ * One wording for every "you have unsaved changes" dismissal, so the question
+ * reads the same everywhere it is asked.
+ *
+ * "Keep editing" rather than "Cancel": on a discard prompt, Cancel is
+ * ambiguous -- cancel the closing, or cancel the form? -- and the ambiguous
+ * word sits on the button that protects the work.
+ */
+export const DISCARD_CONFIRM: ConfirmOptions = {
+  title: 'Discard what you have typed?',
+  body: 'Nothing on this form has been saved yet. Closing it now loses it.',
+  confirmLabel: 'Discard',
+  cancelLabel: 'Keep editing',
+  destructive: true,
+}
