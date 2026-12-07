@@ -12,6 +12,7 @@ import {
   CalendarCheck,
   FileWarning,
   Target, AlertTriangle,
+  ClipboardCheck,
 } from 'lucide-react'
 import { cn }            from '@/lib/utils/cn'
 import { createClient }  from '@/lib/supabase/client'
@@ -20,6 +21,7 @@ import { toast }         from '@/store/appStore'
 import { PlanBadge }     from '@/components/ui/Badge'
 import { useOrgSettings } from '@/lib/hooks/useOrgSettings'
 import { useEscapeToClose } from '@/lib/hooks/useEscapeToClose'
+import { canUseFeature, PLAN_LIMITS, type PlanKey } from '@/lib/utils/planGate'
 
 interface Project { id: string; name: string; color: string; status?: string }
 
@@ -30,6 +32,16 @@ const CACHE_TTL   = 60_000
 // Lightweight task-count cache shared across nav renders
 let _countCache = { overdue: 0 }
 let _countCacheTime = 0
+
+// Pending approvals waiting on the signed-in user. Kept in its own cache with
+// its own timer rather than folded into _countCache, so the existing overdue
+// badge keeps its current behaviour exactly.
+let _apprCache = 0
+let _apprCacheTime = 0
+// Which org the cached number belongs to. The sidebar carries an org switcher,
+// and without this the TTL below would keep showing the previous org's approval
+// count for up to 45 seconds after switching.
+let _apprCacheOrg: string | null = null
 const COUNT_CACHE_TTL = 45_000
 
 export function Sidebar({ onClose }: { onClose?: () => void } = {}) {
@@ -45,10 +57,12 @@ export function Sidebar({ onClose }: { onClose?: () => void } = {}) {
   const [allProjects,   setAllProjects]   = useState<Project[]>([])
   const [flyoutLoading, setFlyoutLoading] = useState(false)
   const [overdueCount,  setOverdueCount]  = useState(_countCache.overdue)
+  const [approvalsCount, setApprovalsCount] = useState(_apprCache)
   const [orgSwitcherOpen, setOrgSwitcherOpen] = useState(false)
   const [switching, setSwitching]             = useState(false)
   const fetchRef      = useRef(false)
   const countFetchRef = useRef(false)
+  const apprFetchRef  = useRef(false)
   const flyoutRef     = useRef<HTMLDivElement>(null)
   const orgSwitcherRef = useRef<HTMLDivElement>(null)
 
@@ -56,6 +70,10 @@ export function Sidebar({ onClose }: { onClose?: () => void } = {}) {
   const plan      = session?.org.plan_tier ?? 'free'
   const isPaid    = plan !== 'free'
   const role      = session?.role ?? ''
+  // plan_tier arrives off the session as a bare string. Narrow it against the
+  // plan table before it reaches the gate, failing closed to 'free' so an
+  // unrecognised tier can never unlock a paid feature.
+  const planKey: PlanKey = (plan in PLAN_LIMITS ? plan : 'free') as PlanKey
   const userName  = session?.user.name ?? session?.user.email?.split('@')[0] ?? ''
   const userInit  = userName[0]?.toUpperCase() ?? 'U'
   const canManage = ['owner','admin','manager'].includes(role)
@@ -102,6 +120,59 @@ export function Sidebar({ onClose }: { onClose?: () => void } = {}) {
   // Re-fetch whenever the user navigates (pathname change) but rate-limited by cache TTL
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pathname])
+
+  /**
+   * Count the tasks sitting in this user's approval queue.
+   *
+   * There was no number anywhere in the app for this, and no link either: the
+   * Approvals page was reachable only from two email templates. A manager with
+   * a dozen submissions waiting on them had nothing in the product telling them
+   * so, while the juniors who submitted the work sat blocked in 'in_review'.
+   *
+   * Filters match app/(app)/approvals/ApprovalsFetcher.tsx exactly, including
+   * the is_archived test, so the badge can never disagree with the list the
+   * page then shows.
+   */
+  useEffect(() => {
+    const orgId = session?.org.id
+    const uid   = session?.user.id
+    if (!orgId || !uid || !canUseFeature(planKey, 'approvals')) return
+    if (apprFetchRef.current) return
+    if (_apprCacheOrg !== orgId) {
+      _apprCache     = 0
+      _apprCacheTime = 0
+      setApprovalsCount(0)
+    } else if (Date.now() - _apprCacheTime < COUNT_CACHE_TTL) {
+      return
+    }
+
+    apprFetchRef.current = true
+    let cancelled = false
+    ;(async () => {
+      try {
+        const { count } = await createClient()
+          .from('tasks')
+          .select('id', { count: 'exact', head: true })
+          .eq('org_id', orgId)
+          .eq('approver_id', uid)
+          .eq('status', 'in_review')
+          .eq('approval_status', 'pending')
+          .neq('is_archived', true)
+        if (cancelled) return
+        _apprCache     = count ?? 0
+        _apprCacheTime = Date.now()
+        _apprCacheOrg  = orgId
+        setApprovalsCount(_apprCache)
+      } catch {
+        // Leave the badge showing whatever it last knew rather than clearing it
+        // to zero, which would read as "nothing to approve".
+      } finally {
+        apprFetchRef.current = false
+      }
+    })()
+    return () => { cancelled = true }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pathname, session?.org.id, session?.user.id, planKey])
 
   // Close flyout on outside click
   useEffect(() => {
@@ -307,6 +378,16 @@ export function Sidebar({ onClose }: { onClose?: () => void } = {}) {
         <GL>Personal</GL>
         <SI href="/dashboard" active={isActive('/dashboard', true)} icon={<Home        className="h-4 w-4"/>} label="Home"/>
         <SI href="/tasks"     active={isActive('/tasks',    true)}  icon={<CheckSquare className="h-4 w-4"/>} label="My tasks" badge={overdueCount > 0 ? overdueCount : undefined}/>
+        {/* Approvals had no entry in this sidebar at all — the only links to it
+            anywhere were in two email templates, so the page was reachable only
+            by typing the URL. Shown to managers and above, and to anyone who is
+            named approver on something (which is a per-task assignment, not a
+            role, so a plain member can have a queue). Hidden on free, where the
+            page itself answers with an UpgradeWall. */}
+        {canUseFeature(planKey, 'approvals')
+          && (canManage || approvalsCount > 0)
+          && <SI href="/approvals" active={isActive('/approvals')} icon={<ClipboardCheck className="h-4 w-4"/>} label="Approvals"
+                 badge={approvalsCount > 0 ? approvalsCount : undefined}/>}
         {nav.calendar && <SI href="/calendar" active={isActive('/calendar')} icon={<Calendar className="h-4 w-4"/>} label="Calendar"/>}
         <Div/>
 

@@ -230,6 +230,19 @@ export function Header({ onMenuClick }: { onMenuClick?: () => void } = {}) {
         if (toId && toId === session?.user.id) return `${who} assigned you ${what}`
         return toName ? `${who} assigned ${what} to ${toName}` : `${who} assigned ${what}`
       }
+      case 'task.submitted': {
+        const forMe = typeof n.meta?.approver_id === 'string' && n.meta.approver_id === session?.user.id
+        return forMe ? `${who} submitted ${what} for your review`
+                     : `${who} submitted ${what} for review`
+      }
+      case 'task.approved': {
+        const mine = typeof n.meta?.assignee_id === 'string' && n.meta.assignee_id === session?.user.id
+        return mine ? `${who} approved your ${what}` : `${who} approved ${what}`
+      }
+      case 'task.rejected': {
+        const mine = typeof n.meta?.assignee_id === 'string' && n.meta.assignee_id === session?.user.id
+        return mine ? `${who} sent ${what} back to you` : `${who} sent ${what} back`
+      }
       case 'task.commented':         return `${who} commented on ${what}`
       case 'task.created':           return `${who} created ${what}`
       case 'task.completed':         return `${who} completed ${what}`
@@ -420,7 +433,8 @@ export function Header({ onMenuClick }: { onMenuClick?: () => void } = {}) {
               <div className="max-h-80 overflow-y-auto">
                 {notifs.map(n => {
                   const href = notifHref(n)
-                  const done = n.action.endsWith('.completed')
+                  const good = n.action.endsWith('.completed') || n.action.endsWith('.approved')
+                  const bad  = n.action.endsWith('.rejected')
                   return (
                   <div key={n.id}
                     style={{ display:'flex', gap:10, padding:'10px 14px',
@@ -436,10 +450,13 @@ export function Header({ onMenuClick }: { onMenuClick?: () => void } = {}) {
                        to go, rather than offering a click that does nothing. */
                     onClick={() => { if (href) { router.push(href); setBellOpen(false) } }}>
                     <div className="h-7 w-7 rounded-full flex items-center justify-center flex-shrink-0 mt-0.5"
-                      style={{ background: done ? 'rgba(22,163,74,0.12)'
+                      style={{ background: bad ? 'rgba(220,38,38,0.12)'
+                        : good ? 'rgba(22,163,74,0.12)'
                         : n.entity_type === 'invoice' ? 'rgba(202,138,4,0.12)'
                         : 'rgba(13,148,136,0.12)' }}>
-                      {done
+                      {bad
+                        ? <AlertCircle className="h-3.5 w-3.5 text-red-500"/>
+                        : good
                         ? <CheckCheck className="h-3.5 w-3.5 text-green-500"/>
                         : <Zap className="h-3.5 w-3.5 text-teal-500"/>}
                     </div>
