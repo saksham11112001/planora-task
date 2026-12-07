@@ -201,6 +201,7 @@ export function Header({ onMenuClick }: { onMenuClick?: () => void } = {}) {
     if (!n.entity_id) return null
     if (n.entity_type === 'task')    return `/tasks?task=${encodeURIComponent(n.entity_id)}`
     if (n.entity_type === 'invoice') return '/invoices'
+    if (n.entity_type === 'client')  return `/clients/${encodeURIComponent(n.entity_id)}`
     return null
   }
 
@@ -242,6 +243,13 @@ export function Header({ onMenuClick }: { onMenuClick?: () => void } = {}) {
       case 'task.rejected': {
         const mine = typeof n.meta?.assignee_id === 'string' && n.meta.assignee_id === session?.user.id
         return mine ? `${who} sent ${what} back to you` : `${who} sent ${what} back`
+      }
+      case 'client.uploaded': {
+        const doc = typeof n.meta?.doc_type_name === 'string' ? n.meta.doc_type_name as string
+                  : typeof n.meta?.file_name     === 'string' ? n.meta.file_name     as string
+                  : null
+        const period = typeof n.meta?.period_key === 'string' ? ` (${n.meta.period_key})` : ''
+        return doc ? `${who} uploaded ${doc}${period}` : `${who} uploaded a document${period}`
       }
       case 'task.commented':         return `${who} commented on ${what}`
       case 'task.created':           return `${who} created ${what}`
