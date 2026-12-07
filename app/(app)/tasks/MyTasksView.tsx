@@ -1,7 +1,7 @@
 'use client'
 import React from 'react'
 import { useState, useTransition, useRef, useEffect, useMemo } from 'react'
-import { useRouter }    from 'next/navigation'
+import { useRouter, useSearchParams } from 'next/navigation'
 import { RefreshCw, CheckCheck, CheckCircle2, Clock, FolderOpen, Trash2, User, SortAsc, Copy, ArrowUpDown } from 'lucide-react'
 import { PriorityBadge, Avatar } from '@/components/ui/Badge'
 import { TaskDetailPanel }       from '@/components/tasks/TaskDetailPanel'
@@ -222,6 +222,77 @@ export function MyTasksView({
   }, [canCreate])
   useEffect(() => { panelHasUpdates.current = false }, [selTask?.id])
   useEffect(() => { if (selTask?.id) panelTaskIdRef.current = selTask.id }, [selTask?.id])
+
+  // ── Deep link: /tasks?task=<id> ───────────────────────────────────────────
+  // The activity bell links here. Before this there was no way to address a
+  // single task by URL at all, so the bell pushed a bare `/tasks` and discarded
+  // the id it was holding: it told you something had happened and then left you
+  // to find it in the list yourself.
+  const searchParams  = useSearchParams()
+  const deepLinkedRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    const id = searchParams.get('task')
+    if (!id || deepLinkedRef.current === id) return
+    // The id goes into a request path, and it arrives from the query string, so
+    // it is checked rather than trusted: `?task=../../settings/features` would
+    // otherwise resolve to a different endpoint entirely. Task ids are UUIDs,
+    // so anything that is not one cannot match a task and is dropped here.
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) return
+
+    // Strip the parameter via history, not router.replace: this page is a
+    // dynamic server component, and a Next navigation here would re-run it and
+    // throw away the view state (filters, tab, selection) the user is sitting
+    // on. Other params are preserved.
+    function clearParam() {
+      try {
+        const sp = new URLSearchParams(window.location.search)
+        sp.delete('task')
+        const qs = sp.toString()
+        window.history.replaceState({}, '', qs ? `/tasks?${qs}` : '/tasks')
+      } catch { /* non-fatal: the panel is open either way */ }
+    }
+
+    const local = tasks.find(t => t.id === id) ?? pendingTasks.find(t => t.id === id)
+    if (local) {
+      deepLinkedRef.current = id
+      setSelTask(local)
+      clearParam()
+      return
+    }
+
+    // Not in local state. This view loads the signed-in user's own tasks, so a
+    // notification about a colleague's task will not be here and has to be
+    // fetched. The route is org-scoped and 404s otherwise, so this cannot be
+    // used to read another firm's task.
+    let cancelled = false
+    deepLinkedRef.current = id
+    ;(async () => {
+      try {
+        // fetch rejects outright on a dropped connection, which would skip
+        // every line below, so the whole thing is guarded.
+        const res = await fetch(`/api/tasks/${encodeURIComponent(id)}`)
+        if (cancelled) return
+        if (!res.ok) {
+          // 404 means deleted or in another org. Say so: a notification that
+          // opens nothing at all looks like the app is broken.
+          if (res.status === 404) toast.info('That task no longer exists')
+          clearParam()
+          return
+        }
+        const body = await res.json().catch(() => null)
+        if (cancelled || !body?.data) { clearParam(); return }
+        setSelTask(body.data as Task)
+        clearParam()
+      } catch {
+        // Offline or the request failed: leave the URL alone so a retry still
+        // has the id in it, and say nothing rather than firing a toast at
+        // someone who only clicked a notification.
+      }
+    })()
+    return () => { cancelled = true }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams, tasks, pendingTasks])
   const [dragTaskId, setDragTaskId] = useState<string | null>(null)
   const [checked,    setChecked]    = useState<Set<string>>(new Set())
   const [completing, setCompleting] = useState<Set<string>>(new Set())

@@ -12,10 +12,23 @@ import { useAppStore, toast } from '@/store/appStore'
 import { cn }            from '@/lib/utils/cn'
 import { fmtDate }       from '@/lib/utils/format'
 
+/**
+ * One row of activity_log. The bell used to read `task_activity`, which is
+ * referenced in exactly two places in the codebase and both are SELECTs —
+ * nothing has ever inserted a row, there is no trigger, and its RLS grants only
+ * `activity_read`, so an insert would be refused anyway. The bell therefore said
+ * "All caught up!" to every user in every org, permanently. activity_log is the
+ * table the task and invoice routes really write to.
+ */
 interface Notif {
-  id: string; action: string; task_id?: string; task_title?: string
-  actor_name?: string; created_at: string; read?: boolean
+  id: string; action: string
+  entity_type: string; entity_id?: string | null; entity_name?: string | null
+  actor_name?: string; meta?: Record<string, unknown> | null
+  created_at: string
 }
+
+/** How often the badge re-checks while a tab sits open. */
+const NOTIF_POLL_MS = 90_000
 
 export function Header({ onMenuClick }: { onMenuClick?: () => void } = {}) {
   const router       = useRouter()
@@ -60,39 +73,80 @@ export function Header({ onMenuClick }: { onMenuClick?: () => void } = {}) {
 
   const NOTIF_READ_KEY = 'upfloat_notif_read_ts'
 
-  // Fetch notifications and compute real unread count using localStorage timestamp
-  async function fetchNotifs() {
-    if (nLoading || !session) return
-    setNLoading(true)
+  /**
+   * The read marker is a timestamp in localStorage, so it is per browser: the
+   * same events read on a laptop still count as unread on a phone. Fixing that
+   * properly needs a per-user column server-side; this at least seeds the marker
+   * on first run so a user who has never opened the bell is not greeted by a
+   * badge counting months of history they have already lived through.
+   */
+  function lastReadAt(): string {
+    if (typeof window === 'undefined') return new Date().toISOString()
+    const stored = localStorage.getItem(NOTIF_READ_KEY)
+    if (stored) return stored
+    const now = new Date().toISOString()
+    try { localStorage.setItem(NOTIF_READ_KEY, now) } catch { /* private mode */ }
+    return now
+  }
+
+  // bellOpen, readable from a long-lived listener. The visibility handler below
+  // is registered once, so closing over bellOpen directly would have frozen it
+  // at its first-render value and the guard would never have fired.
+  const bellOpenRef = useRef(bellOpen)
+  useEffect(() => { bellOpenRef.current = bellOpen }, [bellOpen])
+
+  function markRead() {
+    try { localStorage.setItem(NOTIF_READ_KEY, new Date().toISOString()) } catch { /* private mode */ }
+    setUnread(0)
+  }
+
+  /**
+   * `silent` is for the poll and the focus refresh: it updates the badge without
+   * flashing the "Loading…" state in a dropdown the user may be reading.
+   */
+  async function fetchNotifs(opts: { silent?: boolean } = {}) {
+    if (!session) return
+    if (!opts.silent) setNLoading(true)
     try {
-      const sb = createClient()
+      const sb    = createClient()
+      const orgId = session.org.id
+      const me    = session.user.id
+      // Your own actions are not news to you. user_id is nullable (the actor's
+      // row may have been deleted), and in PostgREST a bare .neq on a NULL
+      // column drops that row, so those are kept back explicitly.
+      const notMe = `user_id.is.null,user_id.neq.${me}`
+
       const { data } = await sb
-        .from('task_activity')
-        .select('id, action, task_id, old_value, new_value, created_at, actor:users!task_activity_actor_id_fkey(name), task:tasks!task_activity_task_id_fkey(title)')
-        .eq('org_id', session.org.id)
+        .from('activity_log')
+        .select('id, action, entity_type, entity_id, entity_name, user_name, meta, created_at')
+        .eq('org_id', orgId)
+        .or(notMe)
         .order('created_at', { ascending: false })
-        .limit(15)
+        .limit(30)
 
-      const formatted: Notif[] = (data ?? []).map((d: any) => ({
-        id:         d.id,
-        action:     d.action,
-        task_id:    d.task_id,
-        task_title: d.task?.title,
-        actor_name: d.actor?.name,
-        created_at: d.created_at,
-      }))
-      setNotifs(formatted)
+      setNotifs((data ?? []).map((d: any) => ({
+        id:          d.id,
+        action:      d.action,
+        entity_type: d.entity_type,
+        entity_id:   d.entity_id,
+        entity_name: d.entity_name,
+        actor_name:  d.user_name ?? undefined,
+        meta:        d.meta ?? null,
+        created_at:  d.created_at,
+      })))
 
-      // Count items newer than last-read timestamp
-      const lastRead = typeof window !== 'undefined'
-        ? localStorage.getItem(NOTIF_READ_KEY)
-        : null
-      const newCount = formatted.filter(n =>
-        !lastRead || new Date(n.created_at) > new Date(lastRead)
-      ).length
-      setUnread(newCount)
+      // Counted by the database, not by filtering the page above: the old code
+      // counted unread within the 15 rows it had fetched, so once more than 15
+      // things had happened the number was simply wrong.
+      const { count } = await sb
+        .from('activity_log')
+        .select('id', { count: 'exact', head: true })
+        .eq('org_id', orgId)
+        .or(notMe)
+        .gt('created_at', lastReadAt())
+      setUnread(count ?? 0)
     } catch {}
-    setNLoading(false)
+    if (!opts.silent) setNLoading(false)
   }
 
   function openBell() {
@@ -100,28 +154,93 @@ export function Header({ onMenuClick }: { onMenuClick?: () => void } = {}) {
     setBellOpen(b => !b)
     setCreateOpen(false); setProfileOpen(false)
     if (!wasOpen) {
-      // Mark all as read by saving current timestamp
-      if (typeof window !== 'undefined') {
-        localStorage.setItem(NOTIF_READ_KEY, new Date().toISOString())
-      }
-      setUnread(0)
+      // Order matters, and not by accident: fetchNotifs() reads the marker
+      // after an await, so the marker is written first and the count it then
+      // computes is correct rather than merely racing to the right answer.
+      markRead()
       fetchNotifs()
     }
   }
 
-  function actionLabel(action: string, actor?: string, taskTitle?: string) {
-    const who = actor ?? 'Someone'
-    const task = taskTitle ? `"${taskTitle.slice(0,32)}"` : 'a task'
-    const map: Record<string, string> = {
-      'task_created':    `${who} created ${task}`,
-      'task_assigned':   `${who} assigned ${task} to you`,
-      'status_changed':  `${who} updated status of ${task}`,
-      'comment_added':   `${who} commented on ${task}`,
-      'task_approved':   `${who} approved ${task}`,
-      'task_rejected':   `${who} rejected ${task}`,
-      'task_submitted':  `${who} submitted ${task} for review`,
+  /**
+   * Load the badge on mount, then keep it current.
+   *
+   * This is the fix that matters most. fetchNotifs() used to be called from
+   * exactly one place — openBell — so `unread` started at 0 and stayed there.
+   * The red badge never appeared on page load, which means every assignment,
+   * approval and status change produced no visible signal at all: the only way
+   * to discover that anything had happened was to click a grey bell on the
+   * off-chance. A notification you have to go looking for cannot bring anyone
+   * back to the app.
+   *
+   * Also refreshes when the tab regains focus, because these tabs stay open all
+   * day and a 90-second poll should not be the only thing keeping it honest.
+   */
+  useEffect(() => {
+    if (!session) return
+    fetchNotifs({ silent: true })
+
+    const id = setInterval(() => {
+      if (document.visibilityState === 'visible') fetchNotifs({ silent: true })
+    }, NOTIF_POLL_MS)
+
+    function onVisible() {
+      if (document.visibilityState === 'visible' && !bellOpenRef.current) fetchNotifs({ silent: true })
     }
-    return map[action] ?? `${who} updated ${task}`
+    document.addEventListener('visibilitychange', onVisible)
+
+    return () => {
+      clearInterval(id)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session?.org.id, session?.user.id])
+
+  /** Where a notification actually takes you. */
+  function notifHref(n: Notif): string | null {
+    if (!n.entity_id) return null
+    if (n.entity_type === 'task')    return `/tasks?task=${encodeURIComponent(n.entity_id)}`
+    if (n.entity_type === 'invoice') return '/invoices'
+    return null
+  }
+
+  /**
+   * Keyed on what the routes actually write. The previous map was keyed on
+   * 'task_created', 'task_assigned', 'comment_added' and friends — none of which
+   * are written anywhere in the codebase. activity_log uses dotted names
+   * ('task.created', 'invoice.status_changed'), so every single notification
+   * fell through to the default and read "Someone updated a task".
+   */
+  const STATUS_WORD: Record<string, string> = {
+    todo: 'To do', in_progress: 'In progress', in_review: 'In review',
+    pending: 'Pending', completed: 'Completed', blocked: 'Blocked',
+  }
+
+  function actionLabel(n: Notif) {
+    const who  = n.actor_name ?? 'Someone'
+    const what = n.entity_name
+      ? `"${n.entity_name.slice(0, 32)}"`
+      : n.entity_type === 'invoice' ? 'an invoice' : 'a task'
+    const to   = typeof n.meta?.to === 'string' ? n.meta.to as string : null
+
+    switch (n.action) {
+      case 'task.assigned': {
+        const toId   = typeof n.meta?.to_id   === 'string' ? n.meta.to_id   as string : null
+        const toName = typeof n.meta?.to_name === 'string' ? n.meta.to_name as string : null
+        if (toId && toId === session?.user.id) return `${who} assigned you ${what}`
+        return toName ? `${who} assigned ${what} to ${toName}` : `${who} assigned ${what}`
+      }
+      case 'task.created':           return `${who} created ${what}`
+      case 'task.completed':         return `${who} completed ${what}`
+      case 'task.status_changed':    return to
+        ? `${who} moved ${what} to ${STATUS_WORD[to] ?? to.replace(/_/g, ' ')}`
+        : `${who} updated ${what}`
+      case 'invoice.created':        return `${who} raised ${what}`
+      case 'invoice.status_changed': return to
+        ? `${who} marked ${what} ${to.replace(/_/g, ' ')}`
+        : `${who} updated ${what}`
+      default:                       return `${who} updated ${what}`
+    }
   }
 
   async function handleLogout() {
@@ -298,26 +417,38 @@ export function Header({ onMenuClick }: { onMenuClick?: () => void } = {}) {
               </div>
             ) : (
               <div className="max-h-80 overflow-y-auto">
-                {notifs.map(n => (
+                {notifs.map(n => {
+                  const href = notifHref(n)
+                  const done = n.action.endsWith('.completed')
+                  return (
                   <div key={n.id}
                     style={{ display:'flex', gap:10, padding:'10px 14px',
-                      borderBottom:'1px solid var(--border-light)', cursor:'pointer',
+                      borderBottom:'1px solid var(--border-light)',
+                      cursor: href ? 'pointer' : 'default',
                       transition:'background 0.1s' }}
                     onMouseEnter={e=>(e.currentTarget.style.background='var(--surface-subtle)')}
                     onMouseLeave={e=>(e.currentTarget.style.background='transparent')}
-                    onClick={() => { if (n.task_id) { router.push(`/tasks`); setBellOpen(false) } }}>
+                    /* Used to push `/tasks` while ignoring the id it was handed,
+                       so the bell announced that something had happened and then
+                       dropped you on an unfiltered list to find it yourself. The
+                       cursor now stays default when there is genuinely nowhere
+                       to go, rather than offering a click that does nothing. */
+                    onClick={() => { if (href) { router.push(href); setBellOpen(false) } }}>
                     <div className="h-7 w-7 rounded-full flex items-center justify-center flex-shrink-0 mt-0.5"
-                      style={{ background: n.action.includes('reject') ? 'rgba(220,38,38,0.12)' : n.action.includes('approv') ? 'rgba(22,163,74,0.12)' : 'rgba(13,148,136,0.12)' }}>
-                      {n.action.includes('reject') ? <AlertCircle className="h-3.5 w-3.5 text-red-500"/> :
-                       n.action.includes('approv') ? <CheckCheck className="h-3.5 w-3.5 text-green-500"/> :
-                       <Zap className="h-3.5 w-3.5 text-teal-500"/>}
+                      style={{ background: done ? 'rgba(22,163,74,0.12)'
+                        : n.entity_type === 'invoice' ? 'rgba(202,138,4,0.12)'
+                        : 'rgba(13,148,136,0.12)' }}>
+                      {done
+                        ? <CheckCheck className="h-3.5 w-3.5 text-green-500"/>
+                        : <Zap className="h-3.5 w-3.5 text-teal-500"/>}
                     </div>
                     <div className="flex-1 min-w-0">
-                      <p style={{ fontSize:12, color:"var(--text-primary)", lineHeight:1.45 }}>{actionLabel(n.action, n.actor_name, n.task_title)}</p>
+                      <p style={{ fontSize:12, color:"var(--text-primary)", lineHeight:1.45 }}>{actionLabel(n)}</p>
                       <p style={{ fontSize:11, color:"var(--text-muted)", marginTop:3 }}>{fmtDate(n.created_at)}</p>
                     </div>
                   </div>
-                ))}
+                  )
+                })}
               </div>
             )}
             <div className="px-4 py-2 border-t" style={{ borderColor: 'var(--border)' }}>
