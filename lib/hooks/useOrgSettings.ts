@@ -74,6 +74,22 @@ const DEFAULT_NAV: NavFeatures = {
 let _cache: OrgSettings | null = null
 let _cacheOrgId: string | null = null
 let _listeners: Array<(s: OrgSettings) => void> = []
+/**
+ * The fetch currently in flight, if any. Without this, every consumer that
+ * mounts in the same commit sees `_cache === null` and starts its own
+ * fetchSettings() — five HTTP requests each. On /dashboard the Sidebar and the
+ * page body mount together, so a cold load made ten requests for one answer.
+ * fetchSettings() never rejects (it resolves to a fallback), so every waiter is
+ * served and the slot is always cleared.
+ */
+let _inflight: Promise<OrgSettings> | null = null
+
+function fetchSettingsOnce(): Promise<OrgSettings> {
+  if (!_inflight) {
+    _inflight = fetchSettings().finally(() => { _inflight = null })
+  }
+  return _inflight
+}
 
 function notifyAll(s: OrgSettings, orgId?: string) {
   _cache = s
@@ -167,7 +183,7 @@ export function useOrgSettings(): OrgSettings {
     if (_cache) {
       setState(_cache)
     } else {
-      fetchSettings().then(s => notifyAll(s, orgId ?? undefined))
+      fetchSettingsOnce().then(s => notifyAll(s, orgId ?? undefined))
     }
 
     return () => {

@@ -2,7 +2,7 @@
 import { useState, useMemo, useRef, useEffect } from 'react'
 import { useRouter }         from 'next/navigation'
 import Link                  from 'next/link'
-import { Plus, Users2, Pencil, Trash2, Search, X, Building2, Mail, Tag } from 'lucide-react'
+import { Plus, Users2, Pencil, Trash2, Search, X, Building2, Mail, Tag, Upload } from 'lucide-react'
 import { toast, confirmAction}             from '@/store/appStore'
 import { ClientGroupsSection } from './ClientGroupsSection'
 
@@ -303,11 +303,24 @@ export function ClientsView({ initialClients, initialGroups, canManage }: Props)
                 <Users2 style={{ width: 28, height: 28, color: 'var(--text-muted)' }}/>
               </div>
               <h3 style={{ margin: '0 0 6px', fontSize: 16, fontWeight: 700, color: 'var(--text-primary)' }}>No clients yet</h3>
-              <p style={{ margin: '0 0 20px', fontSize: 13, color: 'var(--text-muted)' }}>Add your first client to get started</p>
+              <p style={{ margin: '0 0 20px', fontSize: 13, color: 'var(--text-muted)' }}>Add your first client, or bring your whole list over at once</p>
+              {/* Two ways out of the empty state, not one. A practice with a few
+                  hundred clients that is only offered "Add client" has to type
+                  them in one at a time — which is where most firms give up
+                  before they ever see the product do any work for them.
+                  /import takes the whole client list from the template
+                  workbook. It is Pro-gated server-side, which the 14-day trial
+                  covers, and answers with a clear upgrade message afterwards
+                  rather than silently failing. */}
               {canManage && (
-                <Link href="/clients/new" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '9px 18px', borderRadius: 9, background: 'var(--brand)', color: '#fff', fontWeight: 600, fontSize: 13, textDecoration: 'none' }}>
-                  <Plus style={{ width: 14, height: 14 }}/> Add client
-                </Link>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 10, flexWrap: 'wrap' }}>
+                  <Link href="/clients/new" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '9px 18px', borderRadius: 9, background: 'var(--brand)', color: '#fff', fontWeight: 600, fontSize: 13, textDecoration: 'none' }}>
+                    <Plus style={{ width: 14, height: 14 }}/> Add client
+                  </Link>
+                  <Link href="/import" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '9px 18px', borderRadius: 9, background: 'var(--surface-subtle)', border: '1px solid var(--border)', color: 'var(--text-secondary)', fontWeight: 600, fontSize: 13, textDecoration: 'none' }}>
+                    <Upload style={{ width: 14, height: 14 }}/> Import from a spreadsheet
+                  </Link>
+                </div>
               )}
             </div>
           ) : filtered.length === 0 ? (

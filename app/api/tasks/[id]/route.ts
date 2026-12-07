@@ -362,6 +362,30 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     } catch {}
   }
 
+  // Assignment is the event that matters most to the person on the other end —
+  // "this is now yours" — and it was the one thing the activity feed never
+  // recorded: the block above only writes on a status change, so a reassignment
+  // produced an email and nothing at all inside the app. Same condition as the
+  // notification above, so the two can never disagree about what happened.
+  if (newAssigneeId && newAssigneeId !== user.id && newAssigneeId !== task.assignee_id) {
+    try {
+      const [{ data: actor }, { data: target }] = await Promise.all([
+        admin.from('users').select('name').eq('id', user.id).maybeSingle(),
+        admin.from('users').select('name').eq('id', newAssigneeId).maybeSingle(),
+      ])
+      await admin.from('activity_log').insert({
+        org_id:      mb.org_id,
+        user_id:     user.id,
+        user_name:   (actor as any)?.name ?? null,
+        action:      'task.assigned',
+        entity_type: 'task',
+        entity_id:   id,
+        entity_name: data.title,
+        meta:        { to_id: newAssigneeId, to_name: (target as any)?.name ?? null },
+      })
+    } catch {}
+  }
+
   // A partial save must not report as a complete one: when some fields were
   // written and others refused, the caller needs both the new row and the list
   // of what did not take, so it can say so instead of flashing "Saved".

@@ -6,6 +6,10 @@ import { ArrowRight, CheckSquare, FolderOpen, Users2, BarChart2,
          Flame, Target, Activity } from 'lucide-react'
 import { fmtDate } from '@/lib/utils/format'
 import { useState, useEffect } from 'react'
+import { useOrgSettings } from '@/lib/hooks/useOrgSettings'
+
+/** Per browser, not per org: this is a one-time dismissal of a first-run card. */
+const SETUP_HIDE_KEY = 'upfloat_setup_guide_hidden_v1'
 
 interface Props {
   greeting: string; name: string; today: string
@@ -65,6 +69,57 @@ export function DashboardClient({
   weeklyCompleted, clientsCount, teamCount,
   myTasks, activeProjects, recentClients, isAdmin,
 }: Props) {
+
+  // ── Setup guide state ────────────────────────────────────────────────────
+  // Dismissal is remembered per browser (the key carries no org id), so
+  // pressing Hide does not make the card return on the next visit. Read it in
+  // an effect, not in useState's initialiser: localStorage does not exist while
+  // this renders on the server, and reading it during render makes the first
+  // client render disagree with the server's HTML.
+  const [setupHidden, setSetupHidden] = useState(false)
+  useEffect(() => {
+    try { if (localStorage.getItem(SETUP_HIDE_KEY) === '1') setSetupHidden(true) } catch { /* private mode */ }
+  }, [])
+  function hideSetup(e: React.MouseEvent) {
+    e.preventDefault(); e.stopPropagation()
+    setSetupHidden(true)
+    try { localStorage.setItem(SETUP_HIDE_KEY, '1') } catch { /* private mode */ }
+  }
+
+  // Step 2 is "done" when the module is switched on, which is the state that
+  // actually unhides the sidebar entry — not whether any compliance task
+  // exists. A firm that enabled it and has not assigned anything yet still has
+  // the nav, which is the thing this step is there to deliver.
+  const { caComplianceMode, loading: settingsLoading } = useOrgSettings()
+
+  const setupStepDefs = [
+    { step: '1', color: '#0891b2', bg: 'rgba(8,145,178,0.08)', icon: Users2, href: '/clients/new',
+      title: 'Add your first client', desc: 'Add one client (e.g. Rajesh Traders). All tasks and compliance work will be linked to clients.', cta: 'Add client →',
+      done: clientsCount > 0 },
+    { step: '2', color: '#0d9488', bg: 'rgba(13,148,136,0.08)', icon: FileCheck, href: '/compliance',
+      title: 'Set up CA Compliance', desc: 'GST, ITR, TDS deadlines are pre-loaded for you. Assign them to your team in one click.', cta: 'Open Compliance →',
+      done: caComplianceMode },
+    { step: '3', color: '#7c3aed', bg: 'rgba(124,58,237,0.08)', icon: CheckSquare, href: '/inbox',
+      title: 'Create your first task', desc: 'Add any ad-hoc task — a client call, a document to review, anything that needs to be done.', cta: 'Create task →',
+      done: totalThisMonth > 0 || myTasks.length > 0 },
+    { step: '4', color: '#ca8a04', bg: 'rgba(202,138,4,0.08)', icon: Users2, href: '/team',
+      title: 'Invite your team', desc: 'Invite your juniors, articleship staff, or co-CAs. Assign work and track in one place.', cta: 'Invite team →',
+      done: teamCount > 1 },
+  ]
+  const setupDoneCount = setupStepDefs.filter(s => s.done).length
+  const firstUndone    = setupStepDefs.find(s => !s.done)
+  const setupSteps     = setupStepDefs.map(s => ({ ...s, highlight: s === firstUndone }))
+
+  // Completion is sticky. Step 3's signal (`totalThisMonth`) is scoped to the
+  // current month, so on the 1st it can drop back to 0 and un-complete a step
+  // the firm finished long ago — which would resurrect the onboarding card for
+  // an established user. Once all four have been seen done, record the
+  // dismissal so no later recount can bring it back.
+  useEffect(() => {
+    if (!settingsLoading && setupDoneCount === 4) {
+      try { localStorage.setItem(SETUP_HIDE_KEY, '1') } catch { /* private mode */ }
+    }
+  }, [settingsLoading, setupDoneCount])
 
   const needsAttention = overdueCount + pendingCount
   const healthScore    = Math.max(0, Math.min(100,
@@ -210,7 +265,7 @@ export function DashboardClient({
       </div>
 
       {/* ── KPI Cards ─────────────────────────────────────────────── */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 12, marginBottom: 20 }}>
+      <div className="stat-grid-4" style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 12, marginBottom: 20 }}>
         {/* This week */}
         <div style={{ borderRadius: 14, padding: '16px 18px', background: 'var(--surface)',
           border: '1.5px solid var(--border)', position: 'relative', overflow: 'hidden' }}>
@@ -307,7 +362,7 @@ export function DashboardClient({
       </div>
 
       {/* ── Quick actions ─────────────────────────────────────────── */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6,1fr)', gap: 10, marginBottom: 24 }}>
+      <div className="stat-grid-6" style={{ display: 'grid', gridTemplateColumns: 'repeat(6,1fr)', gap: 10, marginBottom: 24 }}>
         {QUICK_ACTIONS.map(({ icon: Icon, label, href, color }) => (
           <Link key={href} href={href} style={{
             display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8,
@@ -327,35 +382,53 @@ export function DashboardClient({
         ))}
       </div>
 
-      {/* ── First-time setup guide ── */}
-      {myTasks.length === 0 && recentClients.length === 0 && (
+      {/* ── First-time setup guide ──────────────────────────────────
+          Shown until the four steps are actually DONE, or the owner hides it.
+
+          It used to be gated on `myTasks.length === 0 && recentClients.length === 0`,
+          which meant adding one client made the entire guide disappear — taking
+          steps 2, 3 and 4 with it. Step 2 matters most: the sidebar entry for CA
+          Compliance is hidden until that module is enabled, so this card is the
+          only signpost to it a new firm ever gets. Completing step 1 removed the
+          instructions for the rest.
+
+          "START HERE" now follows the first unfinished step instead of being
+          pinned to step 2, so it never points at something already done.
+
+          Nothing renders until org settings have loaded: the hook reports
+          `caComplianceMode: false` while its fetch is in flight, so rendering
+          early would flash a stale "3 of 4" card at firms already set up. */}
+      {!setupHidden && !settingsLoading && setupDoneCount < 4 && (
         <div style={{ marginBottom: 24 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
             <div style={{ width: 6, height: 6, borderRadius: '50%', background: '#0d9488', animation: 'pulse 2s infinite' }}/>
             <p style={{ fontSize: 13, fontWeight: 700, color: 'var(--text-primary)', letterSpacing: '0.05em' }}>
-              🚀 YOUR SETUP GUIDE — Complete these 4 steps to get the most out of upFloat
+              🚀 YOUR SETUP GUIDE — {setupDoneCount} of 4 done
             </p>
+            <button type="button" onClick={hideSetup}
+              style={{ marginLeft: 'auto', background: 'none', border: 'none', cursor: 'pointer',
+                fontSize: 12, fontWeight: 600, color: 'var(--text-muted)', padding: '2px 6px', borderRadius: 6 }}>
+              Hide
+            </button>
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4,1fr)', gap: 12 }}>
-            {[
-              { step: '1', color: '#0891b2', bg: 'rgba(8,145,178,0.08)', icon: Users2, href: '/clients/new',
-                title: 'Add your first client', desc: 'Add one client (e.g. Rajesh Traders). All tasks and compliance work will be linked to clients.', cta: 'Add client →' },
-              { step: '2', color: '#0d9488', bg: 'rgba(13,148,136,0.08)', icon: FileCheck, href: '/compliance', highlight: true,
-                title: 'Set up CA Compliance', desc: 'GST, ITR, TDS deadlines are pre-loaded for you. Assign them to your team in one click.', cta: 'Open Compliance →' },
-              { step: '3', color: '#7c3aed', bg: 'rgba(124,58,237,0.08)', icon: CheckSquare, href: '/inbox',
-                title: 'Create your first task', desc: 'Add any ad-hoc task — a client call, a document to review, anything that needs to be done.', cta: 'Create task →' },
-              { step: '4', color: '#ca8a04', bg: 'rgba(202,138,4,0.08)', icon: Users2, href: '/team',
-                title: 'Invite your team', desc: 'Invite your juniors, articleship staff, or co-CAs. Assign work and track in one place.', cta: 'Invite team →' },
-            ].map(({ step, color, bg, icon: Icon, href, title, desc, cta, highlight }) => (
+          <div className="stat-grid-4" style={{ display: 'grid', gridTemplateColumns: 'repeat(4,1fr)', gap: 12 }}>
+            {setupSteps.map(({ step, color, bg, icon: Icon, href, title, desc, cta, done, highlight }) => (
               <Link key={step} href={href} style={{
                 textDecoration: 'none', borderRadius: 14, padding: '18px 16px',
-                background: highlight ? 'rgba(13,148,136,0.12)' : bg,
-                border: `1.5px solid ${highlight ? color : color + '30'}`,
+                background: done ? 'var(--surface-subtle)' : highlight ? 'rgba(13,148,136,0.12)' : bg,
+                border: `1.5px solid ${done ? 'var(--border)' : highlight ? color : color + '30'}`,
                 display: 'flex', flexDirection: 'column', gap: 10,
                 transition: 'all 0.15s', position: 'relative', overflow: 'hidden',
+                opacity: done ? 0.65 : 1,
               }}
               onMouseEnter={e => { (e.currentTarget as HTMLElement).style.transform = 'translateY(-2px)'; (e.currentTarget as HTMLElement).style.boxShadow = `0 8px 24px ${color}20` }}
               onMouseLeave={e => { (e.currentTarget as HTMLElement).style.transform = ''; (e.currentTarget as HTMLElement).style.boxShadow = '' }}>
+                {done && (
+                  <div style={{ position: 'absolute', top: 10, right: 10, fontSize: 10, fontWeight: 700,
+                    color: '#16a34a', letterSpacing: '0.04em' }}>
+                    DONE
+                  </div>
+                )}
                 {highlight && (
                   <div style={{ position: 'absolute', top: 10, right: 10, fontSize: 10, fontWeight: 700,
                     background: color, color: '#fff', padding: '2px 8px', borderRadius: 99, letterSpacing: '0.04em' }}>
@@ -367,9 +440,11 @@ export function DashboardClient({
                     display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
                     <Icon style={{ width: 15, height: 15, color }}/>
                   </div>
-                  <div style={{ width: 20, height: 20, borderRadius: '50%', background: color,
+                  <div style={{ width: 20, height: 20, borderRadius: '50%', background: done ? '#16a34a' : color,
                     display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-                    <span style={{ fontSize: 11, fontWeight: 800, color: '#fff' }}>{step}</span>
+                    {done
+                      ? <CheckCircle2 style={{ width: 13, height: 13, color: '#fff' }}/>
+                      : <span style={{ fontSize: 11, fontWeight: 800, color: '#fff' }}>{step}</span>}
                   </div>
                 </div>
                 <div>
@@ -378,7 +453,7 @@ export function DashboardClient({
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 4,
                   fontSize: 12, fontWeight: 600, color, marginTop: 'auto' }}>
-                  {cta} <ChevRight style={{ width: 12, height: 12 }}/>
+                  {done ? 'Review' : cta} <ChevRight style={{ width: 12, height: 12 }}/>
                 </div>
               </Link>
             ))}

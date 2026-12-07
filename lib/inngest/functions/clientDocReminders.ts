@@ -51,6 +51,37 @@ export const clientDocReminders = inngest.createFunction(
 
         if (!org || !client) return { skipped: true }
 
+        // An org-level record of the upload, written before the per-task loop
+        // below and independent of it.
+        //
+        // That loop needs a task id that actually resolves AND an assignee with
+        // an email address on file, and it is driven by task_ids — which the
+        // fallback sender passes as a single-element array that can hold null.
+        // So an upload mapping to no task, or to a task nobody is assigned,
+        // notified the practice in no way whatsoever. A client sending their
+        // documents in is the strongest signal a firm gets that work can start,
+        // and it was the easiest one to miss.
+        //
+        // user_id is null because the uploader is a portal visitor, not a user
+        // of the app. The bell keeps null-actor rows deliberately, so this
+        // reaches everyone in the firm rather than nobody.
+        try {
+          await admin.from('activity_log').insert({
+            org_id,
+            user_id:     null,
+            user_name:   client.name,
+            action:      'client.uploaded',
+            entity_type: 'client',
+            entity_id:   client_id,
+            entity_name: client.name,
+            meta: {
+              doc_type_name: doc_type_name ?? null,
+              period_key:    period_key ?? null,
+              file_name:     upload?.file_name ?? null,
+            },
+          })
+        } catch {}
+
         for (const taskId of (task_ids ?? [])) {
           const { data: task } = await admin
             .from('tasks')

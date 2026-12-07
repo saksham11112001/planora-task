@@ -45,6 +45,48 @@ export async function POST(
   const isAssignee    = task.assignee_id === user.id
   const isOwnerOrAdmin = ['owner', 'admin'].includes(mb.role)
 
+  /**
+   * Record the step in the activity feed.
+   *
+   * Nothing in this route wrote to activity_log, so the entire approval
+   * workflow — submit, approve, reject — was invisible in the app. Rejection in
+   * particular: the assignee's task quietly returns to 'todo' and, unless the
+   * email lands, nothing tells them their work came back.
+   *
+   * This route also updates `tasks` directly instead of going through PATCH, so
+   * the auto-complete paths below never produced the 'task.completed' entry
+   * that the PATCH route writes. Those are logged here too, otherwise work
+   * finished through approval leaves no trace while the same work finished from
+   * the board does.
+   *
+   * The actor's name comes from the membership row already fetched above, so
+   * this costs no extra lookup. Non-blocking by design: a feed entry is not
+   * worth failing an approval over.
+   */
+  // Read out of the narrowed values here rather than inside the closure: the
+  // `if (!user) return` and `if (!task) return` guards above do not narrow
+  // inside a function that could be called later, so TypeScript widens both
+  // back to nullable at the point of use.
+  const actorOrgId = mb.org_id
+  const actorId    = user.id
+  const actorName  = (mb.users as any)?.name ?? null
+  const taskTitle  = task.title
+
+  async function logStep(action: string, meta: Record<string, unknown> = {}) {
+    try {
+      await admin.from('activity_log').insert({
+        org_id:      actorOrgId,
+        user_id:     actorId,
+        user_name:   actorName,
+        action,
+        entity_type: 'task',
+        entity_id:   id,
+        entity_name: taskTitle,
+        meta,
+      })
+    } catch {}
+  }
+
   // ── Who can do what ────────────────────────────────────────────────────────
   // submit: the assignee OR any owner/admin
   if (decision === 'submit') {
@@ -122,6 +164,7 @@ export async function POST(
         completed_at: new Date().toISOString(),
         approval_status: 'approved',
       }).eq('id', id)
+      await logStep('task.completed', { via: 'approval_autocomplete' })
       return NextResponse.json({ ok: true, message: 'Task completed', auto_completed: true })
     }
 
@@ -133,6 +176,7 @@ export async function POST(
         completed_at: new Date().toISOString(),
         approval_status: 'approved',
       }).eq('id', id)
+      await logStep('task.completed', { via: 'no_approver' })
       return NextResponse.json({ ok: true, message: 'Task completed', auto_completed: true })
     }
 
@@ -142,9 +186,15 @@ export async function POST(
       custom_fields: { ...existingCfForSubmit, _submitted_by: user.id },
     }).eq('id', id)
 
-    // Notify designated approver
+    await logStep('task.submitted', { approver_id: task.approver_id })
+
+    // Notify designated approver.
+    // maybeSingle, not single: approver_id can outlive the user row it points
+    // at, and on no match single() hands back a null row plus an error, which
+    // this destructure drops — leaving the task parked in 'in_review' with
+    // nobody told. The feed entry above now survives that case.
     const { data: approverProfile } = await admin
-      .from('users').select('email, name, phone_number').eq('id', task.approver_id!).single()
+      .from('users').select('email, name, phone_number').eq('id', task.approver_id!).maybeSingle()
     if (approverProfile?.email) {
       try {
         await inngest.send({
@@ -233,6 +283,7 @@ export async function POST(
       approved_by: user.id, approved_at: new Date().toISOString(), completed_at: new Date().toISOString(),
       custom_fields: cfForApprove,
     }).eq('id', id)
+    await logStep('task.approved', { assignee_id: task.assignee_id })
   } else if (decision === 'reject') {
     const existingCf = { ...((task as any).custom_fields ?? {}) }
     delete existingCf._submitted_by
@@ -244,13 +295,14 @@ export async function POST(
       approved_at: new Date().toISOString(),
       custom_fields: updatedCf,
     }).eq('id', id)
+    await logStep('task.rejected', { assignee_id: task.assignee_id })
   }
 
   // Notify assignee
   if (task.assignee_id) {
     try {
       const { data: assigneeProfile } = await admin
-        .from('users').select('email, phone_number').eq('id', task.assignee_id).single()
+        .from('users').select('email, phone_number').eq('id', task.assignee_id).maybeSingle()
       if (assigneeProfile?.email) {
         await inngest.send({
           name: 'task/approval-completed',
