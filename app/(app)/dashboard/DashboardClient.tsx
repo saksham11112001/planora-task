@@ -265,7 +265,7 @@ export function DashboardClient({
       </div>
 
       {/* ── KPI Cards ─────────────────────────────────────────────── */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 12, marginBottom: 20 }}>
+      <div className="stat-grid-4" style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 12, marginBottom: 20 }}>
         {/* This week */}
         <div style={{ borderRadius: 14, padding: '16px 18px', background: 'var(--surface)',
           border: '1.5px solid var(--border)', position: 'relative', overflow: 'hidden' }}>
@@ -362,7 +362,7 @@ export function DashboardClient({
       </div>
 
       {/* ── Quick actions ─────────────────────────────────────────── */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6,1fr)', gap: 10, marginBottom: 24 }}>
+      <div className="stat-grid-6" style={{ display: 'grid', gridTemplateColumns: 'repeat(6,1fr)', gap: 10, marginBottom: 24 }}>
         {QUICK_ACTIONS.map(({ icon: Icon, label, href, color }) => (
           <Link key={href} href={href} style={{
             display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8,
@@ -411,7 +411,7 @@ export function DashboardClient({
               Hide
             </button>
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4,1fr)', gap: 12 }}>
+          <div className="stat-grid-4" style={{ display: 'grid', gridTemplateColumns: 'repeat(4,1fr)', gap: 12 }}>
             {setupSteps.map(({ step, color, bg, icon: Icon, href, title, desc, cta, done, highlight }) => (
               <Link key={step} href={href} style={{
                 textDecoration: 'none', borderRadius: 14, padding: '18px 16px',

@@ -230,6 +230,7 @@ export function Header({ onMenuClick }: { onMenuClick?: () => void } = {}) {
         if (toId && toId === session?.user.id) return `${who} assigned you ${what}`
         return toName ? `${who} assigned ${what} to ${toName}` : `${who} assigned ${what}`
       }
+      case 'task.commented':         return `${who} commented on ${what}`
       case 'task.created':           return `${who} created ${what}`
       case 'task.completed':         return `${who} completed ${what}`
       case 'task.status_changed':    return to

@@ -59,9 +59,30 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     const { data: task } = await admin.from('tasks')
       .select('title, assignee_id, project_id, assignee:users!tasks_assignee_id_fkey(name, email), org:organisations!inner(name)')
       .eq('id', id).maybeSingle()
+    const { data: commenter } = await admin.from('users').select('name').eq('id', user.id).maybeSingle()
+
+    // In-app record, written whether or not an email goes out.
+    //
+    // The email path below fires only when the task has an assignee who also
+    // has an email address on file. So a comment on an unassigned task reached
+    // nobody at all — and onComment is built to fan out to the creator and the
+    // approver as well, work that gate threw away before it could run. Leaving
+    // the email behaviour alone (changing who gets mail is a separate decision
+    // about volume), but a comment is now at least visible in the app.
+    try {
+      await admin.from('activity_log').insert({
+        org_id:      mb.org_id,
+        user_id:     user.id,
+        user_name:   (commenter as any)?.name ?? null,
+        action:      'task.commented',
+        entity_type: 'task',
+        entity_id:   id,
+        entity_name: task?.title ?? null,
+      })
+    } catch {}
+
     if (task?.assignee_id && task.assignee_id !== user.id) {
       const assignee = (task.assignee as any)
-      const { data: commenter } = await admin.from('users').select('name').eq('id', user.id).maybeSingle()
       if (assignee?.email) {
         await inngest.send({
           name: 'task/commented',
