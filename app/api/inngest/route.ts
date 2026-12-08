@@ -21,6 +21,7 @@ import { engagementEmails }            from '@/lib/inngest/functions/engagementE
 import { weeklyUsageReport }           from '@/lib/inngest/functions/weeklyUsageReport'
 import { onFunctionFailed }            from '@/lib/inngest/functions/onFunctionFailed'
 import { dataRetention }               from '@/lib/inngest/functions/dataRetention'
+import { databaseBackup }              from '@/lib/inngest/functions/databaseBackup'
 
 export const { GET, POST, PUT } = serve({
   client: inngest,
@@ -48,5 +49,6 @@ export const { GET, POST, PUT } = serve({
     weeklyUsageReport,
     onFunctionFailed,
     dataRetention,
+    databaseBackup,
   ],
 })
