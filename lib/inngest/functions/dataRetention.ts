@@ -16,9 +16,31 @@ import { chunk, PAGE_SIZE }  from '@/lib/supabase/fetchAll'
  *                        successfully sent row is only marked, never removed.
  *                        Every notification the product has ever sent is still
  *                        in there.
+ *   email_daily_log    — the once-a-day send gate. Its key includes the date,
+ *                        so a row from any day but today cannot affect a
+ *                        decision; the table's own migration says as much
+ *                        ("rows with date < today are ignored"). Nothing ever
+ *                        removed them, and at 27 KB a row it is the densest
+ *                        dead weight in the database.
  *
  * On a plan where database size decides the bill, an append-only table nobody
  * reads is money spent on nothing.
+ *
+ * WHAT IS DELIBERATELY NOT SWEPT
+ * ------------------------------
+ * Four more tables look like logs and are not. Each was checked and each has a
+ * reader that trimming would break:
+ *
+ *   marketing_email_log — engagementEmails reads it to guarantee no user ever
+ *                         receives the same campaign twice. Dropping a row
+ *                         re-sends that email to that person.
+ *   msme_email_log      — /api/msme/email-logs exports it whole, with no date
+ *                         filter, as a compliance record. Trimming silently
+ *                         shortens an audit export.
+ *   msme_tokens         — holds live magic links, and the unsubscribe links in
+ *                         mail already sent. An unsubscribe link has to keep
+ *                         working for as long as the email exists.
+ *   billing_events      — payment records. Small, and not ours to discard.
  *
  * SAFETY
  * ------
@@ -48,7 +70,7 @@ function envDays(name: string, fallback: number): number {
 }
 
 async function sweep(
-  table: 'activity_log' | 'notification_queue',
+  table: 'activity_log' | 'notification_queue' | 'email_daily_log',
   column: string,
   cutoffIso: string,
   extra?: (q: any) => any,
@@ -120,8 +142,14 @@ export const dataRetention = inngest.createFunction(
     const activityDays = envDays('ACTIVITY_LOG_RETENTION_DAYS', 365)
     // A sent digest is delivered mail. The row is a receipt, not a record.
     const queueDays    = envDays('NOTIFICATION_QUEUE_RETENTION_DAYS', 30)
+    // Only today's rows can gate a send, so one day would do. A week is kept
+    // so "was this person emailed on Tuesday?" is still answerable.
+    const gateDays     = envDays('EMAIL_DAILY_LOG_RETENTION_DAYS', 7)
 
     const iso = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString()
+    // email_daily_log.sent_date is a DATE. Handing PostgREST a full timestamp
+    // relies on Postgres casting it, so send the shape the column actually is.
+    const ymd = (days: number) => iso(days).slice(0, 10)
 
     const activity = await step.run('trim-activity-log', () =>
       sweep('activity_log', 'created_at', iso(activityDays)))
@@ -131,11 +159,16 @@ export const dataRetention = inngest.createFunction(
       // business, and it has its own staleness rule.
       sweep('notification_queue', 'sent_at', iso(queueDays), q => q.not('sent_at', 'is', null)))
 
+    const gate = await step.run('trim-email-daily-log', () =>
+      sweep('email_daily_log', 'sent_date', ymd(gateDays)))
+
     return {
       activity_log_removed:       activity,
       notification_queue_removed: queue,
+      email_daily_log_removed:    gate,
       activity_retention_days:    activityDays,
       queue_retention_days:       queueDays,
+      gate_retention_days:        gateDays,
     }
   }
 )

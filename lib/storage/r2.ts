@@ -15,6 +15,7 @@ import {
   PutObjectCommand,
   DeleteObjectCommand,
   GetObjectCommand,
+  ListObjectsV2Command,
 } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 
@@ -90,6 +91,36 @@ export async function deleteFromR2(key: string): Promise<void> {
   } catch {
     // Key not found — nothing to delete
   }
+}
+
+/**
+ * List every object key under a prefix.
+ *
+ * Paged, because R2 (like S3) returns at most 1000 keys per call and reports
+ * the truncation in `IsTruncated` rather than erroring. Reading one page would
+ * silently see only the first thousand keys.
+ *
+ * `maxKeys` is a stop so a runaway prefix cannot page for ever. Hitting it
+ * returns what was found rather than throwing — callers that need
+ * completeness should pass a ceiling they know covers the prefix.
+ */
+export async function listR2Keys(prefix: string, maxKeys = 10_000): Promise<string[]> {
+  const out: string[] = []
+  let token: string | undefined
+
+  do {
+    const res = await r2().send(new ListObjectsV2Command({
+      Bucket:            R2_BUCKET,
+      Prefix:            prefix,
+      ContinuationToken: token,
+    }))
+    for (const o of res.Contents ?? []) {
+      if (o.Key) out.push(o.Key)
+    }
+    token = res.IsTruncated ? res.NextContinuationToken : undefined
+  } while (token && out.length < maxKeys)
+
+  return out
 }
 
 /**
