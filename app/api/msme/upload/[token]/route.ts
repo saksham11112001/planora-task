@@ -6,7 +6,21 @@ import { currentPeriod, isValidPeriodEnd } from '@/lib/msme/periods'
 import { ensureDeclaration, syncVendorMirror } from '@/lib/msme/declarations'
 import crypto                        from 'crypto'
 
-const MAX_BYTES = 5 * 1024 * 1024  // 5 MB
+// 4 MB, not 5.
+//
+// This route streams the file through the serverless function, and the
+// platform refuses a request body over roughly 4.5 MB BEFORE the function
+// runs — see the same note in components/tasks/TaskDetailPanel.tsx, which is
+// why task attachments and the client portal both presign straight to R2
+// instead. The cap here used to be 5 MB and the form told vendors "max 5 MB",
+// so a certificate between 4.5 and 5 MB was invited by the UI, rejected by the
+// platform with a non-JSON 413, and surfaced to the vendor as "The server
+// returned an unexpected response" — with nothing in our logs, because this
+// code never executed.
+//
+// Lowering the cap makes the promise true. Presigning this upload the way the
+// portal does would remove the ceiling altogether and is the better fix.
+const MAX_BYTES = 4 * 1024 * 1024  // 4 MB
 
 export async function POST(
   req: NextRequest,
@@ -45,7 +59,7 @@ export async function POST(
     return NextResponse.json({ error: 'Only PDF, JPG, or PNG files are accepted' }, { status: 400 })
   }
   if (file.size > MAX_BYTES) {
-    return NextResponse.json({ error: 'File must be under 5 MB' }, { status: 400 })
+    return NextResponse.json({ error: 'File must be under 4 MB' }, { status: 400 })
   }
 
   const buffer = Buffer.from(await file.arrayBuffer())
