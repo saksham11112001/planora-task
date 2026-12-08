@@ -11,6 +11,7 @@ import {
   ensureDeclaration, getDeclaration, getPreviousDeclaration, syncVendorMirror,
 } from '@/lib/msme/declarations'
 import { buildDeclarationFields }    from '@/lib/msme/declarationInput'
+import { friendlyError }             from '@/lib/api-error'
 import crypto                        from 'crypto'
 
 const TOKEN_COLS = 'id, vendor_id, org_id, expires_at, used_at, period_end, created_at'
@@ -124,7 +125,36 @@ export async function GET(
   })
 }
 
+/**
+ * Nothing in this handler caught anything, and Next answers an escaped throw
+ * with an HTML error page. safeFetchJson on the vendor form cannot parse HTML,
+ * so it correctly reported "The server returned an unexpected response" — and
+ * that is all anyone got. The vendor could not tell whether their declaration
+ * had been filed, and we were told nothing at all, because the only paths that
+ * report to Sentry are the ones that return a message.
+ *
+ * So: the body moves into submitDeclaration and anything it throws is turned
+ * into JSON here. friendlyError console.errors the real reason server-side and
+ * captures it to Sentry, while the vendor gets a sentence written for them.
+ *
+ * This does not make the underlying throw go away. It makes it visible, and it
+ * stops the form answering a question it cannot answer.
+ */
 export async function POST(
+  req: NextRequest,
+  ctx: { params: Promise<{ token: string }> }
+) {
+  try {
+    return await submitDeclaration(req, ctx)
+  } catch (err) {
+    return NextResponse.json(
+      { error: friendlyError(err, 'msme/submit') },
+      { status: 500 },
+    )
+  }
+}
+
+async function submitDeclaration(
   req: NextRequest,
   { params }: { params: Promise<{ token: string }> }
 ) {
@@ -146,7 +176,15 @@ export async function POST(
     return NextResponse.json({ error: 'This link has already been used. Contact the sender if you need to make changes.' }, { status: 410 })
   }
 
-  const body = await req.json()
+  // Its own guard: a body that will not parse is a bad request, not a server
+  // fault, and saying so keeps it out of the 500s where a real defect would be
+  // hiding.
+  let body: any
+  try {
+    body = await req.json()
+  } catch {
+    return NextResponse.json({ error: 'Could not read the submitted form. Please reload the page and try again.' }, { status: 400 })
+  }
 
   // DPDP Act, 2023: processing is consent-based — refuse submissions without
   // the explicit consent flag set by the form's consent checkbox. Consent is

@@ -174,9 +174,28 @@ export function MsmeVendorForm({ token }: { token: string }) {
   const outstandingNum = outstandingAmount !== '' ? Number(outstandingAmount) : null
   const needsProof     = outstandingNum !== null && !isNaN(outstandingNum) && outstandingNum > 0
 
+  /**
+    * Checked here, before the request is built.
+    *
+    * The upload streams through a serverless function whose request body is
+    * capped by the platform at roughly 4.5 MB, and that refusal happens before
+    * our route runs — so the server's own size check never sees the file and
+    * answers with a non-JSON 413. The vendor was then shown "The server
+    * returned an unexpected response", which tells them nothing they can act
+    * on, for a file this page had just told them was acceptable.
+    */
+  const MAX_UPLOAD_BYTES = 4 * 1024 * 1024
+  function tooLarge(file: File): string | null {
+    if (file.size <= MAX_UPLOAD_BYTES) return null
+    const mb = (file.size / (1024 * 1024)).toFixed(1)
+    return `That file is ${mb} MB. Please upload a file under 4 MB — a scan saved at a lower quality, or a PDF compressed, will usually do it.`
+  }
+
   async function handleCertFileChange(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0]
     if (!file) return
+    const oversize = tooLarge(file)
+    if (oversize) { setFormError(oversize); setCertFile(null); return }
     setCertFile(file)
     setUploading(true)
     setFormError(null)
@@ -187,7 +206,15 @@ export function MsmeVendorForm({ token }: { token: string }) {
       const r = await safeFetchJson<{ url?: string; cert_url?: string }>(
         `/api/msme/upload/${token}`, { method: 'POST', body: fd },
       )
-      if (!r.ok) { setFormError(r.error); setCertFile(null); return }
+      // A 413 still getting through means the body beat the check above.
+      // Name the real reason — safeFetchJson cannot, because that refusal
+      // arrives as HTML with no message in it.
+      if (!r.ok) {
+        setFormError(r.status === 413
+          ? 'That file is too large to upload. Please use a file under 4 MB.'
+          : r.error)
+        setCertFile(null); return
+      }
       setCertUrl(r.data.url ?? r.data.cert_url ?? null)
       setCertCarried(false)   // this one was uploaded here and now
     } finally {
@@ -201,6 +228,8 @@ export function MsmeVendorForm({ token }: { token: string }) {
   async function handleProofFileChange(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0]
     if (!file) return
+    const oversize = tooLarge(file)
+    if (oversize) { setFormError(oversize); setProofFile(null); return }
     setProofFile(file)
     setUploadingProof(true)
     setFormError(null)
@@ -213,7 +242,12 @@ export function MsmeVendorForm({ token }: { token: string }) {
       const r = await safeFetchJson<{ url?: string; cert_url?: string }>(
         `/api/msme/upload/${token}`, { method: 'POST', body: fd },
       )
-      if (!r.ok) { setFormError(r.error); setProofFile(null); return }
+      if (!r.ok) {
+        setFormError(r.status === 413
+          ? 'That file is too large to upload. Please use a file under 4 MB.'
+          : r.error)
+        setProofFile(null); return
+      }
       setProofUrl(r.data.url ?? r.data.cert_url ?? null)
     } finally {
       setUploadingProof(false)
@@ -692,7 +726,7 @@ export function MsmeVendorForm({ token }: { token: string }) {
                     <span style={{ fontSize: 13, color: '#1e293b', fontWeight: 600 }}>
                       {isMobile ? 'Tap to upload' : 'Click to upload'} your Udyam certificate
                     </span>
-                    <span style={{ fontSize: 11, color: '#64748b' }}>PDF, JPG or PNG · max 5 MB</span>
+                    <span style={{ fontSize: 11, color: '#64748b' }}>PDF, JPG or PNG · max 4 MB</span>
                   </>
                 )}
               </label>
@@ -774,7 +808,7 @@ export function MsmeVendorForm({ token }: { token: string }) {
                       <span style={{ fontSize: 13, color: '#1e293b', fontWeight: 600 }}>
                         {isMobile ? 'Tap to upload' : 'Click to upload'} proof document
                       </span>
-                      <span style={{ fontSize: 11, color: '#64748b' }}>PDF, JPG or PNG · max 5 MB</span>
+                      <span style={{ fontSize: 11, color: '#64748b' }}>PDF, JPG or PNG · max 4 MB</span>
                     </>
                   )}
                 </label>
