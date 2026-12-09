@@ -1,59 +1,79 @@
 /**
- * How many vendor slots an org has used, and how many are left.
+ * How many vendor slots an org has used in a financial year, and how many are
+ * left.
  *
  * WHY THIS EXISTS
  * ---------------
  * Three places computed this independently and identically:
  *
- *   - the vendor list        (app/api/msme/vendors)        — the meter the UI shows
+ *   - the vendor list        (app/api/msme/vendors)        — the meter on screen
  *   - bulk send              (app/api/msme/bulk-shoot)     — the batch gate
  *   - single send            (app/api/msme/vendors/[id]/shoot-email)
  *
- * All three ran the same query — vendors for this org with `email_count > 0`
- * — which counted slots over the org's whole LIFETIME. Packs, meanwhile, had
- * become an annual subscription. So renewing bought twelve more months of
- * access and not one new slot: a firm that had emailed 66 vendors still read
- * 66/250 the day after paying for a fresh year, and the meter kept climbing
- * across renewals until it hit the limit and sending stopped permanently.
+ * Two of the three are gates rather than displays, so drift between them does
+ * not merely show a wrong number: it lets sends through, or blocks them. One
+ * place, therefore.
  *
- * Scoping that query to the term is the fix, and it has to be done in one
- * place. Three copies of a billing rule drift, and two of these three are
- * gates rather than displays — so drift does not merely show the wrong
- * number, it lets sends through or blocks them.
+ * WHERE THE COUNT COMES FROM
+ * --------------------------
+ * msme_declarations, not msme_vendors. A declaration is one row per vendor per
+ * half-year carrying that half-year's email_count, so "vendors emailed during
+ * financial year X" is exactly: distinct vendor_id with email_count >= 1 across
+ * the year's two periods. Exact, and it works for a year that has already
+ * closed.
  *
- * HOW THE TERM IS COUNTED
- * -----------------------
- * `last_emailed_at >= termStart` is exactly "emailed at least once during the
- * current term": all three send paths write `last_emailed_at` whenever they
- * write `email_count`, and the most recent send is inside the window
- * precisely when at least one send is. No need to read msme_email_log and
- * count distinct vendors.
+ * msme_vendors.last_emailed_at cannot answer this. It holds only the most
+ * recent send, which is enough to test a window ending now but says nothing
+ * about a window that has closed — a vendor emailed in 2025-26 and again in
+ * 2026-27 looks, from that column alone, like it was never emailed in 2025-26.
+ * Late MSME-1 filing makes past years a real thing to ask about, so the
+ * shortcut does not survive.
  *
- * Soft-deleted vendors are deliberately still counted, as they always were. A
- * send made this term was made, and deleting the row afterwards does not give
- * the slot back — otherwise the allowance could be recycled indefinitely.
+ * The same read gives both the figure and the per-vendor answer: slotsUsed is
+ * the size of countedVendorIds, and whether one vendor costs a slot is whether
+ * it is in that set. They cannot disagree, because they are one query.
  *
- * On the free tier and on an expired pack `termStart` is null and the count
- * falls back to all time, which is the behaviour every caller had before.
+ * Soft-deleted vendors still count. A send made this year was made, and
+ * deleting the row afterwards does not hand the slot back — otherwise an
+ * allowance could be recycled indefinitely.
  */
 import {
   resolvePackEntitlement,
   type MsmePackConfig,
   type PackEntitlement,
 } from './packs.ts'
+import { periodsForFinancialYear } from './periods.ts'
+import { fetchAllRows } from '../supabase/fetchAll.ts'
 
 /** Service-role client. Callers have already resolved org_id and gated. */
 type Admin = { from: (t: string) => any }
 
+/**
+ * Ceiling on declaration rows read for one year.
+ *
+ * Two periods times the 2000-vendor import cap is 4000, so this is five times
+ * the largest firm the product admits. It exists because fetchAllRows needs a
+ * bound, not because the number is expected to matter.
+ */
+const MAX_DECLARATION_ROWS = 20_000
+
 export interface SlotUsage {
-  entitlement:    PackEntitlement
-  /** Vendors emailed within the current term (all time, if there is no term). */
-  slotsUsed:      number
+  entitlement:      PackEntitlement
+  /** Distinct vendors emailed during this financial year. */
+  slotsUsed:        number
   /** Never negative: an org over its allowance has none left, not a deficit. */
-  slotsRemaining: number
+  slotsRemaining:   number
+  /** The vendors that figure counts. Emailing one of these again is free. */
+  countedVendorIds: Set<string>
 }
 
-export async function getSlotUsage(admin: Admin, orgId: string): Promise<SlotUsage> {
+export async function getSlotUsage(
+  admin:         Admin,
+  orgId:         string,
+  financialYear: string,
+): Promise<SlotUsage> {
+  const periodEnds = periodsForFinancialYear(financialYear).map(p => p.periodEnd)
+
   const [{ data: packRow }, { data: addonRow }] = await Promise.all([
     admin.from('org_feature_settings').select('config')
       .eq('org_id', orgId).eq('feature_key', 'msme_pack').maybeSingle(),
@@ -63,32 +83,55 @@ export async function getSlotUsage(admin: Admin, orgId: string): Promise<SlotUsa
 
   const entitlement = resolvePackEntitlement(
     packRow?.config as MsmePackConfig | null | undefined,
+    financialYear,
     (addonRow?.config as { extra_slots?: number } | null | undefined)?.extra_slots ?? 0,
   )
 
-  // A second round trip, not part of the batch above: the window cannot scope
-  // the count until the pack has been read.
-  const base = admin.from('msme_vendors')
-    .select('id', { count: 'exact', head: true })
-    .eq('org_id', orgId)
+  const countedVendorIds = new Set<string>()
 
-  const { count, error } = await (
-    entitlement.termStart
-      ? base.gte('last_emailed_at', entitlement.termStart)
-      : base.gt('email_count', 0)
-  )
+  // An unparseable year has no periods, so there is nothing to count against
+  // it. Returning the free allowance unspent is the safe reading — it cannot
+  // silently widen what anyone is entitled to.
+  if (periodEnds.length) {
+    // Paged: PostgREST truncates at 1000 rows without saying so, and two
+    // periods of a 500-vendor firm already pass that.
+    const { data: rows, error, truncated } = await fetchAllRows<{ vendor_id: string }>(
+      (from, to) => admin
+        .from('msme_declarations')
+        .select('vendor_id')
+        .eq('org_id', orgId)
+        .in('period_end', periodEnds)
+        .gte('email_count', 1)
+        // vendor_id is not unique across the two periods, so id breaks the tie
+        // and keeps paging from repeating one row while dropping another.
+        .order('vendor_id', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, to),
+      { maxRows: MAX_DECLARATION_ROWS },
+    )
 
-  if (error) {
-    // Fails open, exactly as the three call sites did before (`?? 0`). Logged
-    // rather than thrown so one unreadable count does not fail a whole bulk
-    // send — but logged loudly, because in this state the gate is not gating.
-    console.error('[msme/slots] could not count used slots, treating as 0:', error.message)
+    if (error) {
+      // Fails open, as all three call sites did before. Logged loudly, because
+      // in this state the gate is not gating.
+      console.error(
+        '[msme/slots] could not count used slots, treating as none used:',
+        (error as { message?: string }).message ?? String(error),
+      )
+    }
+    if (truncated) {
+      console.error(
+        `[msme/slots] hit the ${MAX_DECLARATION_ROWS}-row ceiling for ${orgId} ${financialYear} —`,
+        'the slot count is low and the gate is too generous',
+      )
+    }
+    for (const r of rows) countedVendorIds.add(r.vendor_id)
   }
 
-  const slotsUsed = count ?? 0
+  const slotsUsed = countedVendorIds.size
   return {
     entitlement,
     slotsUsed,
     slotsRemaining: Math.max(0, entitlement.vendorLimit - slotsUsed),
+    countedVendorIds,
   }
 }

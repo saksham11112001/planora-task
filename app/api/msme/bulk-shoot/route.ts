@@ -56,14 +56,14 @@ export async function POST(req: NextRequest) {
     admin.from('org_feature_settings').select('config').eq('org_id', mb.org_id).eq('feature_key', 'msme_email_schedule').maybeSingle(),
     admin.from('org_feature_settings').select('config').eq('org_id', mb.org_id).eq('feature_key', 'msme_cc_email').maybeSingle(),
     admin.from('org_feature_settings').select('config').eq('org_id', mb.org_id).eq('feature_key', 'msme_contact_person').maybeSingle(),
-    getSlotUsage(admin, mb.org_id),
+    getSlotUsage(admin, mb.org_id, period.financialYear),
   ])
 
   const intervalDays: number[] = (scheduleRow?.config?.days as number[] | undefined) ?? DEFAULT_EMAIL_SCHEDULE
   const maxEmails               = intervalDays.length + 1
-  // Annual term: slots are counted within the current term, and an expired
-  // pack drops back to the free allowance. getSlotUsage owns both rules so
-  // this gate cannot drift from the meter the vendor list shows.
+  // Slots belong to the financial year of the period being sent for, and a
+  // year with no pack falls back to the free allowance. getSlotUsage owns both
+  // rules so this gate cannot drift from the meter the vendor list shows.
   const vendorLimit             = slots.entitlement.vendorLimit
   const slotsRemaining          = slots.slotsRemaining
   const cc                      = (ccRow?.config as { email?: string } | null)?.email || undefined
@@ -72,7 +72,7 @@ export async function POST(req: NextRequest) {
   // Fetch all requested vendors in one query (scoped to this org)
   const { data: vendors } = await admin
     .from('msme_vendors')
-    .select('id, vendor_name, vendor_email, status, email_count, last_emailed_at, email_bounced, bounce_reason')
+    .select('id, vendor_name, vendor_email, status, email_count, email_bounced, bounce_reason')
     .eq('org_id', mb.org_id)
     .eq('is_deleted', false)
     // Deliberately NOT filtered on email_bounced here. That filter could not
@@ -106,10 +106,9 @@ export async function POST(req: NextRequest) {
     periodStatus:       declarations.get(v.id)?.status ?? 'none',
     periodEmailCount:   declarations.get(v.id)?.email_count ?? 0,
     lifetimeEmailCount: v.email_count,
-    // Slots are per pack term, so what decides whether this vendor costs one
-    // is when they were last emailed, against the term's start.
-    lastEmailedAt:      v.last_emailed_at,
-    termStart:          slots.entitlement.termStart,
+    // Slots belong to a financial year, so what decides whether this vendor
+    // costs one is whether it has already been counted against this year.
+    emailedThisYear:    slots.countedVendorIds.has(v.id),
     maxEmails,
   }), slotsRemaining)
 

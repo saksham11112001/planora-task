@@ -10,7 +10,7 @@ import type { BounceKind } from '@/lib/msme/bounceKind'
 import { msmeToday } from '@/lib/msme/today'
 import type { PresumptionPack } from '@/lib/msme/presumption'
 import * as XLSX from 'xlsx'
-import { MSME_PACKS } from '@/lib/msme/packs'
+import { MSME_PACKS, selectableFinancialYears } from '@/lib/msme/packs'
 import { createClient } from '@/lib/supabase/client'
 import { RecordOfflineModal } from './RecordOfflineModal'
 import { confirmAction } from '@/store/appStore'
@@ -108,6 +108,18 @@ export function MsmeView({ userRole, orgName }: Props) {
   const [total,         setTotal]         = useState(0)
   const [slotsUsed,     setSlotsUsed]     = useState(0)
   const [vendorsTotal,  setVendorsTotal]  = useState(0)
+  /* The financial year the slot figures above describe. Slots belong to a
+     year, so a bare "66/250" would not say which year it had counted — and
+     the answer changes as soon as the period selector moves. */
+  const [slotYear,      setSlotYear]      = useState('')
+  /* The tier covering slotYear. Not the same question as packTier below,
+     which is the tier the account holds TODAY: a firm viewing last year's
+     period may hold a pack for that year and nothing for this one, or the
+     reverse. The upgrade modal needs the per-year answer. */
+  const [slotYearTier,  setSlotYearTier]  = useState('free')
+  /* The year a purchase is FOR. Defaults to the year on screen, so a firm
+     working on 2026-27 is buying 2026-27 without having to think about it. */
+  const [upgradeFy,     setUpgradeFy]     = useState('')
   const [loading,       setLoading]       = useState(true)
   const [showAdd,       setShowAdd]       = useState(false)
   const [showImport,    setShowImport]    = useState(false)
@@ -182,6 +194,15 @@ export function MsmeView({ userRole, orgName }: Props) {
   const canAdmin   = ['owner', 'admin'].includes(userRole)
 
   // Derive current pack label and whether a higher pack is available
+  /* The years a purchase may be filed under — the same three the server will
+     accept, so the selector can never offer a year the POST would refuse.
+     Not rendered during SSR: the selector lives inside a modal that only
+     exists once the user has clicked. */
+  const fyChoices     = useMemo(() => selectableFinancialYears(new Date().toISOString()), [])
+  /* The year the selector shows as chosen. Mirrors the fallback chain in
+     _doUpgrade exactly, so the highlighted pill is always the year that would
+     actually be bought if Purchase were clicked right now. */
+  const buyFyUi       = upgradeFy || slotYear || fyChoices[1]
   const currentPack   = MSME_PACKS.find(p => p.tier === packTier)
   const packLabel     = currentPack?.label ?? 'Free'
   const highestTier   = MSME_PACKS[MSME_PACKS.length - 1].tier
@@ -279,6 +300,8 @@ export function MsmeView({ userRole, orgName }: Props) {
         setTotal(data.total ?? 0)
         setSlotsUsed(data.slotsUsed ?? 0)
         setVendorsTotal(data.vendorsTotal ?? 0)
+        if (data.packFinancialYear) setSlotYear(data.packFinancialYear)
+        if (data.packTier) setSlotYearTier(data.packTier)
         if (data.vendorLimit) setVendorLimit(data.vendorLimit)
         if (data.period)  { setPeriod(data.period); setPeriodEnd(data.period.period_end) }
         if (data.periods) setPeriods(data.periods)
@@ -327,7 +350,13 @@ export function MsmeView({ userRole, orgName }: Props) {
         .then(r => r.ok ? r.json() : null)
         .then(d => {
           if (d?.pack?.tier) setPackTier(d.pack.tier)
-          if (d?.pack?.vendor_limit) setVendorLimit(d.pack.vendor_limit)
+          /* Deliberately NOT setVendorLimit from here. /api/msme/settings
+             reports the calendar year in progress; the meter on screen is
+             scoped to the period being viewed. Letting both write one piece
+             of state made the figure depend on which request landed last.
+             Re-reading the vendor list recomputes limit, slots used and year
+             together, from the one endpoint that knows which year it means. */
+          fetchVendors()
         })
         .catch(() => {})
       // Clean up the URL param without a full reload
@@ -502,6 +531,11 @@ export function MsmeView({ userRole, orgName }: Props) {
 
   // ── Upgrade pack — Step 2: open Razorpay ──────────────────────────────────
   async function _doUpgrade(tier: string) {
+    /* The year this purchase is for, settled ONCE here and used for both the
+       order and the verify. Reading the state again inside the Razorpay
+       callback would let a click on the year selector mid-payment grant a
+       different year from the one that was ordered. */
+    const buyFy = upgradeFy || slotYear || selectableFinancialYears(new Date().toISOString())[1]
     setUpgradeBusy(tier)
     const res  = await fetch('/api/msme/pay', {
       method:  'POST',
@@ -510,6 +544,7 @@ export function MsmeView({ userRole, orgName }: Props) {
       // charged always matches the price shown on the card that was clicked.
       body:    JSON.stringify({
         pack_tier: tier,
+        financial_year: buyFy,
         ...(couponCode && couponDiscount > 0 && (!couponTier || couponTier === tier) ? { coupon_code: couponCode } : {}),
       }),
     })
@@ -528,8 +563,17 @@ export function MsmeView({ userRole, orgName }: Props) {
     if (data.free_grant) {
       setShowUpgrade(false)
       setPackTier(data.pack_tier)
-      setVendorLimit(data.vendor_limit)
-      showToast('Pack activated for free — enjoy! 🎉', 'success')
+      /* The limit just bought belongs to buyFy, which is not necessarily the
+         year on screen — buying next year in March must not change this
+         year's meter. Re-reading the list settles limit, slots used and year
+         together for whichever year is actually being viewed. */
+      fetchVendors()
+      showToast(
+        buyFy === slotYear
+          ? 'Pack activated for free — enjoy! 🎉'
+          : `Pack activated for FY ${buyFy} — enjoy! 🎉`,
+        'success',
+      )
       return
     }
 
@@ -563,6 +607,9 @@ export function MsmeView({ userRole, orgName }: Props) {
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
                 pack_tier:             data.pack_tier,
+                // The same year the order was placed for, so the verify grants
+                // the year that was paid for rather than today's.
+                financial_year:        buyFy,
                 razorpay_order_id:    response.razorpay_order_id,
                 razorpay_payment_id:  response.razorpay_payment_id,
                 razorpay_signature:   response.razorpay_signature,
@@ -574,8 +621,15 @@ export function MsmeView({ userRole, orgName }: Props) {
               return
             }
             setPackTier(data.pack_tier)
-            setVendorLimit(verifyData.vendor_limit ?? vendorLimit)
-            showToast('Payment successful — your pack is now active! 🎉', 'success')
+            // Same reasoning as the free-grant path above: the year paid for
+            // is buyFy, and the meter belongs to the year being viewed.
+            fetchVendors()
+            showToast(
+              buyFy === slotYear
+                ? 'Payment successful — your pack is now active! 🎉'
+                : `Payment successful — your FY ${buyFy} pack is now active! 🎉`,
+              'success',
+            )
           },
           modal: {
             ondismiss: () => showToast('Payment cancelled', 'info'),
@@ -1258,7 +1312,7 @@ export function MsmeView({ userRole, orgName }: Props) {
             </span>
           </div>
           <p style={{ margin: '4px 0 0', fontSize: 13, color: '#475569', fontWeight: 500 }}>
-            {slotsUsed}/{vendorLimit} email slots used this term
+            {slotsUsed}/{vendorLimit} email slots used{slotYear ? ` in FY ${slotYear}` : ''}
           </p>
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
@@ -1407,7 +1461,7 @@ export function MsmeView({ userRole, orgName }: Props) {
 
       {/* ── Getting started banner (shown when no vendors yet) ── */}
       {/* Keyed on the vendor list, not on slots used. Slots are counted per
-          pack term now, so a firm that renewed reads 0 used and would have
+          financial year now, so on 1 April a firm reads 0 used and would have
           been shown "Add your vendors" again on top of its 66 vendors. */}
       {!loading && vendors.length === 0 && (
         <div data-tour="msme-getting-started" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 12, marginBottom: 24 }}>
@@ -1435,7 +1489,7 @@ export function MsmeView({ userRole, orgName }: Props) {
         <div style={{ background: '#fff7ed', border: '1px solid #fed7aa', borderRadius: 10, padding: '14px 18px', marginBottom: 20, display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
           <div>
             <p style={{ margin: 0, fontWeight: 700, color: '#92400e', fontSize: 14 }}>
-              📦 Email limit reached for this term ({slotsUsed}/{vendorLimit})
+              📦 Email limit reached{slotYear ? ` for FY ${slotYear}` : ''} ({slotsUsed}/{vendorLimit})
             </p>
             <p style={{ margin: '2px 0 0', fontSize: 12, color: '#b45309' }}>
               Upgrade your pack to email more vendors.
@@ -2030,18 +2084,69 @@ export function MsmeView({ userRole, orgName }: Props) {
           <p style={{ fontSize: 13, color: '#64748b', marginBottom: 20, lineHeight: 1.6 }}>
             {packTier === 'free'
               ? 'Choose a plan that fits your vendor base. All vendors within your limit get full access — automated emails, form links, and compliance tracking.'
-              : `You're on the ${packLabel} plan (${vendorLimit} vendor slots). Upgrade to a higher plan or add extra slots below.`}
+              : `You're on the ${packLabel} plan (${vendorLimit} vendor slots). Pick the financial year you're buying for, then choose a plan.`}
           </p>
+          {/* Which financial year this purchase is for.
+              Packs run 1 April to 31 March and each year carries its own
+              vendor slots, so the year has to be part of the purchase rather
+              than inferred from the date it was made. It also makes renewal a
+              choice: a firm renewing in March picks next year and does not
+              have to come back on 1 April.
+              Hex rather than CSS variables to match every other colour in this
+              modal — a single var-driven control would be the one element
+              changing with the theme, which reads as broken in both. */}
+          <div style={{ marginBottom: 18, padding: '12px 14px', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 10 }}>
+            <div style={{ fontSize: 12, fontWeight: 700, color: '#334155', marginBottom: 8, letterSpacing: 0.2 }}>
+              FINANCIAL YEAR
+            </div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              {fyChoices.map((fy, i) => {
+                const active = fy === buyFyUi
+                const note   = i === 0 ? 'last year' : i === 1 ? 'current' : 'next year'
+                return (
+                  <button
+                    key={fy}
+                    onClick={() => setUpgradeFy(fy)}
+                    style={{
+                      padding: '7px 12px', borderRadius: 8, cursor: 'pointer',
+                      fontSize: 12.5, fontWeight: active ? 700 : 600,
+                      border: `1px solid ${active ? '#0d9488' : '#cbd5e1'}`,
+                      background: active ? '#0d9488' : '#fff',
+                      color: active ? '#fff' : '#475569',
+                    }}
+                  >
+                    FY {fy}
+                    <span style={{ fontSize: 10.5, fontWeight: 500, opacity: 0.75, marginLeft: 6 }}>
+                      {note}
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+            <div style={{ fontSize: 11.5, color: '#64748b', marginTop: 9, lineHeight: 1.5 }}>
+              Covers 1 April {buyFyUi.slice(0, 4)} to 31 March {Number(buyFyUi.slice(0, 4)) + 1}.
+              Each financial year has its own vendor slots, so the count starts
+              at zero on 1 April — vendors you emailed last year do not use up
+              this year&apos;s slots.
+              {buyFyUi === slotYear && slotYearTier !== 'free' && (
+                <> You already hold the {MSME_PACKS.find(p => p.tier === slotYearTier)?.label ?? slotYearTier} plan for this year.</>
+              )}
+            </div>
+          </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             {MSME_PACKS.filter(p => p.tier !== 'free').map(pack => {
-              const isCurrent     = pack.tier === packTier
+              /* "Your plan" is a per-YEAR fact. Compared against the tier
+                 covering the year whose figures are loaded, and only while
+                 the picker is still on that year — selecting a different year
+                 must not mark that year's card as already owned. */
+              const isCurrent     = pack.tier === slotYearTier && buyFyUi === slotYear
               const isEnterprise  = pack.tier === 'pack_enterprise'
               const isRecommended = pack.recommended && !isCurrent
-              /* Measured against the vendors the firm HOLDS, not against
-                 slots used this term. Buying any plan stamps a fresh term and
-                 resets slots used to zero, so comparing to that number showed
-                 no warning at all to a firm with 66 vendors eyeing a 25-slot
-                 plan — precisely when the warning is worth having. */
+              /* Measured against the vendors the firm HOLDS, not against the
+                 slots used this year. A year that has just begun has used
+                 none, so comparing to that number showed no warning at all to
+                 a firm with 66 vendors eyeing a 25-slot plan — precisely when
+                 the warning is worth having. */
               const lockedAfter   = Math.max(0, vendorsTotal - pack.vendor_limit)
               /* A coupon scoped to one pack discounts that pack alone. Showing
                  ₹0 on a plan the server will charge in full is the worst kind
@@ -2051,7 +2156,12 @@ export function MsmeView({ userRole, orgName }: Props) {
               const discountedLabel = couponApplies ? `₹${Math.round(discountedPaise / 100).toLocaleString('en-IN')}` : null
 
               // Gold luxurious style for current paid plan
-              const isGold = isCurrent && packTier !== 'free'
+              /* isCurrent already requires pack.tier === slotYearTier, and
+                 the free tier is filtered out of this list, so it cannot be
+                 free here. Guarding on packTier instead would have withheld
+                 the badge from a firm that holds a pack for the year being
+                 viewed but nothing for today. */
+              const isGold = isCurrent
               const cardStyle: React.CSSProperties = isGold ? {
                 border: '2px solid #d4af37',
                 borderRadius: 10,
@@ -2554,7 +2664,7 @@ export function MsmeView({ userRole, orgName }: Props) {
                   </div>
                   {slotsUsed >= vendorLimit && (
                     <div style={{ marginTop: 12, background: '#fff7ed', border: '1px solid #fed7aa', borderRadius: 8, padding: '10px 14px', fontSize: 12, color: '#92400e' }}>
-                      <strong>Heads up:</strong> You&apos;ve used all {vendorLimit} email slots for this term. These vendors will be imported but you&apos;ll need to upgrade your pack before sending them emails.
+                      <strong>Heads up:</strong> You&apos;ve used all {vendorLimit} email slots{slotYear ? ` for FY ${slotYear}` : ''}. These vendors will be imported but you&apos;ll need to upgrade your pack before sending them emails.
                     </div>
                   )}
                   {importProgress && (

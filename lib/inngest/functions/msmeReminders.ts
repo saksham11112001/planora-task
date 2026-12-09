@@ -19,17 +19,18 @@ const APP_URL = process.env.NEXT_PUBLIC_APP_URL ?? 'https://upfloat.co'
 // row would have made a vendor chased to the cap in September unreachable for
 // March. See lib/msme/declarations.ts.
 //
-// NO SLOT GATE, DELIBERATELY. Slots are counted per pack term (lib/msme/
+// NO SLOT GATE, DELIBERATELY. Slots belong to a financial year (lib/msme/
 // slots.ts), and this cron only ever sends FOLLOW-UPS: it selects
 // declarations that already have email_count >= 1 for the period, so the
 // chase was started by a human who passed the gate and spent the slot then.
 // Charging again here would bill a firm twice for one chase.
 //
-// One narrow consequence: if a pack term begins midway through a chase, the
-// remaining follow-ups fall outside the new term and are never counted
-// against it. That window is days wide, applies only to chases already in
-// flight, and errs in the customer's favour — which is the right direction
-// for a billing edge nobody can see.
+// A chase that straddles 1 April is not an edge case here, which is worth
+// saying because an earlier design made it one. getSlotUsage counts
+// declarations by their PERIOD, not by the date each email went out, so every
+// follow-up for 30 September 2026 counts against 2026-27 whenever it is sent
+// — and a 31 March 2026 return chased in June still belongs to 2025-26, which
+// is the year the firm bought a pack for in order to file it.
 export const msmeReminders = inngest.createFunction(
   { id: 'msme-reminders', name: 'MSME — vendor reminder emails' },
   { cron: 'TZ=Asia/Kolkata 0 10 * * *' },

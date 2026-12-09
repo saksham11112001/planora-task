@@ -44,7 +44,7 @@ export async function POST(
 
   const { data: vendor } = await admin
     .from('msme_vendors')
-    .select('id, vendor_name, vendor_email, status, email_count, last_emailed_at, email_bounced, bounce_reason, created_at')
+    .select('id, vendor_name, vendor_email, status, email_count, email_bounced, bounce_reason, created_at')
     .eq('id', id)
     .eq('org_id', mb.org_id)
     .maybeSingle()
@@ -73,16 +73,16 @@ export async function POST(
 
   // ── Eligibility ───────────────────────────────────────────────────────────
   // Every gate is scoped to THIS period except the slot budget, which is
-  // scoped to the PACK TERM. decideSend is shared with the bulk send and the
+  // scoped to the period's FINANCIAL YEAR. decideSend is shared with the bulk send and the
   // reminder cron so all three cannot drift. See lib/msme/sendEligibility.ts.
   //
   // This used to skip the lookup whenever the vendor had ever been emailed, on
   // the reasoning that a returning vendor costs nothing. That held while slots
-  // were counted over a lifetime. They are counted per term now, so a vendor
-  // emailed in a PREVIOUS term does cost a slot in this one and the budget has
-  // to be known before that can be decided. Within one term a returning vendor
-  // is still free — that is consumesSlot in decideSend.
-  const slots          = await getSlotUsage(admin, mb.org_id)
+  // were counted over a lifetime. They belong to a financial year now, so a
+  // vendor emailed in a PREVIOUS year does cost a slot in this one and the
+  // budget has to be known before that can be decided. Within one year a
+  // returning vendor is still free — that is consumesSlot in decideSend.
+  const slots          = await getSlotUsage(admin, mb.org_id, period.financialYear)
   const slotsRemaining = slots.slotsRemaining
 
   // x-copy-only: generate link without sending email (for "share via WhatsApp" use case)
@@ -94,8 +94,7 @@ export async function POST(
     periodStatus:       declaration?.status ?? 'none',
     periodEmailCount:   declaration?.email_count ?? 0,
     lifetimeEmailCount: vendor.email_count,
-    lastEmailedAt:      vendor.last_emailed_at,
-    termStart:          slots.entitlement.termStart,
+    emailedThisYear:    slots.countedVendorIds.has(id),
     maxEmails,
     slotsRemaining,
   })

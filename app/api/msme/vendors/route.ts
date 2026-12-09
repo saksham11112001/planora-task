@@ -113,7 +113,7 @@ export async function GET(req: NextRequest) {
     // entitlement, so the usage figure must stay the same whichever client is
     // on screen. Scoping it would show a firm with its pack nearly full as
     // having plenty of room while viewing one client.
-    getSlotUsage(admin, mb.org_id),
+    getSlotUsage(admin, mb.org_id, period.financialYear),
     // Every vendor the firm holds, ignoring the client filter for the same
     // reason the slot figure does. The upgrade modal needs it to say how many
     // vendors a given plan would not cover: slots used cannot answer that,
@@ -240,15 +240,22 @@ export async function GET(req: NextRequest) {
   const total = shaped.length
   return NextResponse.json({
     vendors: shaped, total,
-    // Slots used WITHIN THE CURRENT PACK TERM. This was once a lifetime count
-    // called totalEver, which meant renewing a pack bought no new allowance.
+    // Slots used in the FINANCIAL YEAR of the period on screen. This was once
+    // a lifetime count called totalEver, which meant renewing bought no new
+    // allowance at all. Each year carries its own count now, so it starts
+    // again on 1 April without anything having to go and reset it.
     slotsUsed: slots.slotsUsed,
     vendorsTotal: vendorsTotal ?? 0,
     vendorLimit: ent.vendorLimit,
-    // Surfaced so the dashboard can show renewal state rather than silently
-    // showing fewer slots than the customer thinks they bought.
-    packExpiresAt: ent.expiresAt,
-    packExpired:   ent.isExpired,
+    // Which year the figures above belong to, and what covers it. Named so
+    // the UI can say "2026-27" rather than implying the numbers are about the
+    // account as a whole. packTier is this YEAR's tier, which is not
+    // necessarily the tier the account holds today — /api/msme/settings
+    // reports that one.
+    packFinancialYear: ent.financialYear,
+    packTier:          ent.tier,
+    packEndsOn:        ent.endsOn,
+    packIsPaid:        ent.isPaid,
 
     // The selected cycle, and both cycles of its financial year so the UI can
     // offer them without re-deriving the statutory calendar. The adjacent
