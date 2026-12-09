@@ -5,7 +5,7 @@ import { createAdminClient }        from '@/lib/supabase/admin'
 import { getApiOrgMembership }      from '@/lib/supabase/apiActiveOrg'
 import { sendMsmeVendorEmail }      from '@/lib/email/send'
 import { DEFAULT_EMAIL_SCHEDULE }   from '@/lib/msme/emailSchedule'
-import { resolvePackEntitlement }   from '@/lib/msme/packs'
+import { getSlotUsage }             from '@/lib/msme/slots'
 import { currentPeriod, isValidPeriodEnd, describePeriod } from '@/lib/msme/periods'
 import { msmeToday }            from '@/lib/msme/today'
 import { ensureDeclaration, getPreviousDeclaration, syncVendorMirror } from '@/lib/msme/declarations'
@@ -44,7 +44,7 @@ export async function POST(
 
   const { data: vendor } = await admin
     .from('msme_vendors')
-    .select('id, vendor_name, vendor_email, status, email_count, email_bounced, bounce_reason, created_at')
+    .select('id, vendor_name, vendor_email, status, email_count, last_emailed_at, email_bounced, bounce_reason, created_at')
     .eq('id', id)
     .eq('org_id', mb.org_id)
     .maybeSingle()
@@ -72,29 +72,18 @@ export async function POST(
     : null
 
   // ── Eligibility ───────────────────────────────────────────────────────────
-  // Every gate is scoped to THIS period except the slot ledger, which is
-  // lifetime. decideSend is shared with the bulk send and the reminder cron so
-  // all three cannot drift. See lib/msme/sendEligibility.ts.
+  // Every gate is scoped to THIS period except the slot budget, which is
+  // scoped to the PACK TERM. decideSend is shared with the bulk send and the
+  // reminder cron so all three cannot drift. See lib/msme/sendEligibility.ts.
   //
-  // Slots are only looked up when one might actually be consumed — a vendor
-  // emailed in any previous cycle costs nothing to chase again.
-  let slotsRemaining = Number.POSITIVE_INFINITY
-  if (vendor.email_count === 0) {
-    const [{ data: packRow }, { data: addonRow }, { count: emailedEver }] = await Promise.all([
-      admin.from('org_feature_settings').select('config').eq('org_id', mb.org_id).eq('feature_key', 'msme_pack').maybeSingle(),
-      admin.from('org_feature_settings').select('config').eq('org_id', mb.org_id).eq('feature_key', 'msme_addon_slots').maybeSingle(),
-      // Vendors that have already consumed a slot (incl. soft-deleted ones).
-      admin.from('msme_vendors').select('id', { count: 'exact', head: true })
-        .eq('org_id', mb.org_id).gt('email_count', 0),
-    ])
-    // Annual term: an expired pack drops back to the free allowance, so the
-    // slot gate has to ask the shared resolver rather than read the raw limit.
-    const vendorLimit: number = resolvePackEntitlement(
-      packRow?.config as any,
-      (addonRow?.config as any)?.extra_slots ?? 0,
-    ).vendorLimit
-    slotsRemaining = vendorLimit - (emailedEver ?? 0)
-  }
+  // This used to skip the lookup whenever the vendor had ever been emailed, on
+  // the reasoning that a returning vendor costs nothing. That held while slots
+  // were counted over a lifetime. They are counted per term now, so a vendor
+  // emailed in a PREVIOUS term does cost a slot in this one and the budget has
+  // to be known before that can be decided. Within one term a returning vendor
+  // is still free — that is consumesSlot in decideSend.
+  const slots          = await getSlotUsage(admin, mb.org_id)
+  const slotsRemaining = slots.slotsRemaining
 
   // x-copy-only: generate link without sending email (for "share via WhatsApp" use case)
   const copyOnly = req.headers.get('x-copy-only') === '1'
@@ -105,6 +94,8 @@ export async function POST(
     periodStatus:       declaration?.status ?? 'none',
     periodEmailCount:   declaration?.email_count ?? 0,
     lifetimeEmailCount: vendor.email_count,
+    lastEmailedAt:      vendor.last_emailed_at,
+    termStart:          slots.entitlement.termStart,
     maxEmails,
     slotsRemaining,
   })

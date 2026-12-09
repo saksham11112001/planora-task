@@ -22,10 +22,16 @@
  * THE TWO COUNTERS
  * ----------------
  * Read lib/msme/declarations.ts first. In short:
- *   lifetimeEmailCount — msme_vendors.email_count. The billing slot ledger.
- *                        Monotonic, never reset.
+ *   lifetimeEmailCount — msme_vendors.email_count. Monotonic, never reset.
+ *                        Says whether this vendor has ever been emailed.
  *   periodEmailCount   — msme_declarations.email_count. Reminders sent for the
  *                        half-year being chased. Restarts each cycle.
+ *
+ * Neither is the slot ledger any more. Slots are per PACK TERM: the question
+ * is whether this vendor was emailed since the term began, which is
+ * last_emailed_at against PackEntitlement.termStart. Counting slots over a
+ * lifetime while selling the pack annually meant a renewal bought no new
+ * allowance at all.
  *
  * The cap applies to the period count. Applying it to the lifetime count is
  * what would make a vendor chased four times in September unreachable in
@@ -65,6 +71,21 @@ export interface SendInput {
   periodEmailCount:   number
   /** Lifetime emails ever sent to this vendor. The slot ledger. */
   lifetimeEmailCount: number
+  /**
+   * msme_vendors.last_emailed_at — when this vendor was last emailed, ever.
+   *
+   * Written by all three send paths alongside email_count, so "emailed at
+   * some point during the current term" is exactly `last_emailed_at >=
+   * termStart`: it is the most recent send, and a maximum is inside the
+   * window precisely when at least one send is.
+   */
+  lastEmailedAt?:     string | null
+  /**
+   * PackEntitlement.termStart. Absent or null counts slots over all time,
+   * which is the free tier, an expired pack, and the behaviour every caller
+   * had before packs became annual.
+   */
+  termStart?:         string | null
   /** 1 (immediate) + the number of configured follow-up intervals. */
   maxEmails:          number
   /** Vendor slots still available in the org's pack. */
@@ -85,6 +106,40 @@ export interface SendInput {
  * org-level budget rather than the vendor, and a vendor who is ineligible
  * anyway must not be counted against that budget.
  */
+/**
+ * Whether emailing this vendor spends one of the org's slots.
+ *
+ * The allowance is per pack term, so what matters is whether this vendor has
+ * already been emailed WITHIN the current term — not whether they have ever
+ * been emailed. A vendor chased last year is a new slot this year, because
+ * this year's 250 is what this year's payment bought.
+ *
+ * With no term (`termStart` null) it falls back to the old lifetime rule, so
+ * the free tier and an expired pack behave exactly as they always did.
+ */
+export function consumesSlotThisTerm(
+  lastEmailedAt:      string | null | undefined,
+  lifetimeEmailCount: number,
+  termStart:          string | null | undefined,
+): boolean {
+  // Either column alone is enough to know they have been emailed. They are
+  // always written together, but reading both means an inconsistent row
+  // cannot be mistaken for a vendor who has never been contacted.
+  const everEmailed = lifetimeEmailCount > 0 || !!lastEmailedAt
+  if (!everEmailed) return true
+
+  // No term to scope to: slots are counted over all time, so a vendor already
+  // emailed costs nothing.
+  if (!termStart) return false
+
+  // Emailed at some point, but there is no date to place it. Charge for the
+  // slot rather than assume it fell inside this term — guessing the other way
+  // gives away allowance that was paid for.
+  if (!lastEmailedAt) return true
+
+  return new Date(lastEmailedAt).getTime() < new Date(termStart).getTime()
+}
+
 export function decideSend(o: SendInput): SendDecision {
   // Not `if (o.emailBounced)`: that blocked a soft bounce for ever, so one
   // full inbox on one day permanently silenced a vendor whose address was
@@ -101,9 +156,11 @@ export function decideSend(o: SendInput): SendDecision {
 
   if (o.periodEmailCount >= o.maxEmails) return { send: false, reason: 'max_emails' }
 
-  // A slot is consumed the first time this vendor is EVER emailed. A vendor
-  // already paid for in a previous half-year costs nothing to chase again.
-  const consumesSlot = o.lifetimeEmailCount === 0
+  // Per pack term, not per lifetime — see consumesSlotThisTerm. Within one
+  // term a vendor chased in an earlier half-year still costs nothing, which is
+  // what keeps the September and March cycles from each charging for the same
+  // vendor.
+  const consumesSlot = consumesSlotThisTerm(o.lastEmailedAt, o.lifetimeEmailCount, o.termStart)
   if (consumesSlot && o.slotsRemaining <= 0) return { send: false, reason: 'slot_limit' }
 
   return {

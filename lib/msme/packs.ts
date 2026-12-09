@@ -48,6 +48,13 @@ export const MSME_ADDON_PACKS: MsmeAddonPack[] = [
    vendor limit forever. These helpers are the single place that decides what
    an org is entitled to today, so the four enforcement points (vendor list,
    single email send, bulk send, settings) can never drift apart on it.
+
+   Making the TERM annual was only half of it. Usage stayed lifetime — slots
+   were counted as vendors ever emailed, with no window — so renewing bought
+   twelve more months of access and not one new slot. A firm that renewed four
+   times had paid four times for the same 250 vendors, and the meter climbed
+   across renewals until it read 250/250 and sending stopped for good.
+   `termStart` below is the window that reconciles the two.
    ───────────────────────────────────────────────────────────────────────── */
 
 /** Shape stored in org_feature_settings.config for feature_key='msme_pack'. */
@@ -75,6 +82,21 @@ export interface PackEntitlement {
   vendorLimit: number
   expiresAt:   string | null
   isExpired:   boolean
+  /**
+   * Start of the term that slot usage is counted from, or null to count all
+   * time.
+   *
+   * Packs are an annual subscription, so the allowance is per term: 250
+   * vendors a year, not 250 vendors ever. Usage is therefore the vendors
+   * emailed SINCE this instant, which makes a renewal reset the meter without
+   * anything having to go and reset it.
+   *
+   * Null on the free tier and on an expired pack, where usage goes back to
+   * being counted over all time. There is no term to scope to, and a window
+   * that reset on nothing would let an org on the free five email five
+   * vendors, wait, and email five more for ever.
+   */
+  termStart:   string | null
 }
 
 /**
@@ -103,7 +125,10 @@ export function resolvePackEntitlement(
 
   // No paid pack: free allowance, plus any add-ons bought on their own.
   if (!packConfig || tier === 'free') {
-    return { tier: 'free', vendorLimit: FREE_VENDOR_LIMIT + addonSlots, expiresAt: null, isExpired: false }
+    return {
+      tier: 'free', vendorLimit: FREE_VENDOR_LIMIT + addonSlots,
+      expiresAt: null, isExpired: false, termStart: null,
+    }
   }
 
   const expiresAt =
@@ -115,7 +140,13 @@ export function resolvePackEntitlement(
   const isExpired = !!expiresAt && new Date(expiresAt).getTime() <= now.getTime()
 
   if (isExpired) {
-    return { tier: 'free', vendorLimit: FREE_VENDOR_LIMIT, expiresAt, isExpired: true }
+    return { tier: 'free', vendorLimit: FREE_VENDOR_LIMIT, expiresAt, isExpired: true, termStart: null }
   }
-  return { tier, vendorLimit: packLimit + addonSlots, expiresAt, isExpired: false }
+  return {
+    tier, vendorLimit: packLimit + addonSlots, expiresAt, isExpired: false,
+    // A live paid pack with no paid_at cannot be dated, so it falls back to
+    // counting over all time rather than silently handing out a fresh
+    // allowance on a term we cannot locate.
+    termStart: packConfig.paid_at ?? null,
+  }
 }

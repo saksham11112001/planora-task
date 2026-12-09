@@ -8,7 +8,7 @@ import { createAdminClient }        from '@/lib/supabase/admin'
 import { getApiOrgMembership }      from '@/lib/supabase/apiActiveOrg'
 import { sendMsmeVendorEmail }      from '@/lib/email/send'
 import { DEFAULT_EMAIL_SCHEDULE }   from '@/lib/msme/emailSchedule'
-import { resolvePackEntitlement }   from '@/lib/msme/packs'
+import { getSlotUsage }             from '@/lib/msme/slots'
 import { currentPeriod, isValidPeriodEnd, describePeriod } from '@/lib/msme/periods'
 import { msmeToday }            from '@/lib/msme/today'
 import { ensureDeclarations, getPreviousDeclarations } from '@/lib/msme/declarations'
@@ -49,37 +49,30 @@ export async function POST(req: NextRequest) {
   // Fetch all settings in parallel — one DB round-trip for the whole batch
   const [
     { data: scheduleRow },
-    { data: packRow },
-    { data: addonRow },
     { data: ccRow },
     { data: contactRow },
-    { count: emailedEver },
+    slots,
   ] = await Promise.all([
     admin.from('org_feature_settings').select('config').eq('org_id', mb.org_id).eq('feature_key', 'msme_email_schedule').maybeSingle(),
-    admin.from('org_feature_settings').select('config').eq('org_id', mb.org_id).eq('feature_key', 'msme_pack').maybeSingle(),
-    admin.from('org_feature_settings').select('config').eq('org_id', mb.org_id).eq('feature_key', 'msme_addon_slots').maybeSingle(),
     admin.from('org_feature_settings').select('config').eq('org_id', mb.org_id).eq('feature_key', 'msme_cc_email').maybeSingle(),
     admin.from('org_feature_settings').select('config').eq('org_id', mb.org_id).eq('feature_key', 'msme_contact_person').maybeSingle(),
-    admin.from('msme_vendors').select('id', { count: 'exact', head: true }).eq('org_id', mb.org_id).gt('email_count', 0),
+    getSlotUsage(admin, mb.org_id),
   ])
 
   const intervalDays: number[] = (scheduleRow?.config?.days as number[] | undefined) ?? DEFAULT_EMAIL_SCHEDULE
   const maxEmails               = intervalDays.length + 1
-  // Annual term: an expired pack drops back to the free allowance, so the
-  // slot gate has to ask the shared resolver rather than read the raw limit.
-  const vendorLimit: number     = resolvePackEntitlement(
-    packRow?.config as any,
-    (addonRow?.config as any)?.extra_slots ?? 0,
-  ).vendorLimit
-  const slotsUsed               = emailedEver ?? 0
-  const slotsRemaining          = Math.max(0, vendorLimit - slotsUsed)
+  // Annual term: slots are counted within the current term, and an expired
+  // pack drops back to the free allowance. getSlotUsage owns both rules so
+  // this gate cannot drift from the meter the vendor list shows.
+  const vendorLimit             = slots.entitlement.vendorLimit
+  const slotsRemaining          = slots.slotsRemaining
   const cc                      = (ccRow?.config as { email?: string } | null)?.email || undefined
   const contactPerson           = (contactRow?.config as { name?: string; email?: string; phone?: string } | null) ?? null
 
   // Fetch all requested vendors in one query (scoped to this org)
   const { data: vendors } = await admin
     .from('msme_vendors')
-    .select('id, vendor_name, vendor_email, status, email_count, email_bounced, bounce_reason')
+    .select('id, vendor_name, vendor_email, status, email_count, last_emailed_at, email_bounced, bounce_reason')
     .eq('org_id', mb.org_id)
     .eq('is_deleted', false)
     // Deliberately NOT filtered on email_bounced here. That filter could not
@@ -113,6 +106,10 @@ export async function POST(req: NextRequest) {
     periodStatus:       declarations.get(v.id)?.status ?? 'none',
     periodEmailCount:   declarations.get(v.id)?.email_count ?? 0,
     lifetimeEmailCount: v.email_count,
+    // Slots are per pack term, so what decides whether this vendor costs one
+    // is when they were last emailed, against the term's start.
+    lastEmailedAt:      v.last_emailed_at,
+    termStart:          slots.entitlement.termStart,
     maxEmails,
   }), slotsRemaining)
 

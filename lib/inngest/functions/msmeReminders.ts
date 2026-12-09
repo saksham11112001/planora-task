@@ -15,9 +15,21 @@ const APP_URL = process.env.NEXT_PUBLIC_APP_URL ?? 'https://upfloat.co'
 // HALF-YEARLY: chases are tracked per reporting period. The cron iterates
 // msme_declarations, not msme_vendors, because the counters mean different
 // things on each — msme_declarations.email_count restarts every half-year,
-// while msme_vendors.email_count is the lifetime billing ledger and never
-// resets. Driving the cron off the vendor row would have made a vendor chased
-// to the cap in September unreachable for March. See lib/msme/declarations.ts.
+// while msme_vendors.email_count never resets. Driving the cron off the vendor
+// row would have made a vendor chased to the cap in September unreachable for
+// March. See lib/msme/declarations.ts.
+//
+// NO SLOT GATE, DELIBERATELY. Slots are counted per pack term (lib/msme/
+// slots.ts), and this cron only ever sends FOLLOW-UPS: it selects
+// declarations that already have email_count >= 1 for the period, so the
+// chase was started by a human who passed the gate and spent the slot then.
+// Charging again here would bill a firm twice for one chase.
+//
+// One narrow consequence: if a pack term begins midway through a chase, the
+// remaining follow-ups fall outside the new term and are never counted
+// against it. That window is days wide, applies only to chases already in
+// flight, and errs in the customer's favour — which is the right direction
+// for a billing edge nobody can see.
 export const msmeReminders = inngest.createFunction(
   { id: 'msme-reminders', name: 'MSME — vendor reminder emails' },
   { cron: 'TZ=Asia/Kolkata 0 10 * * *' },

@@ -106,7 +106,7 @@ interface Props { userRole: string; orgName?: string }
 export function MsmeView({ userRole, orgName }: Props) {
   const [vendors,       setVendors]       = useState<Vendor[]>([])
   const [total,         setTotal]         = useState(0)
-  const [totalEver,     setTotalEver]     = useState(0)
+  const [slotsUsed,     setSlotsUsed]     = useState(0)
   const [loading,       setLoading]       = useState(true)
   const [showAdd,       setShowAdd]       = useState(false)
   const [showImport,    setShowImport]    = useState(false)
@@ -193,9 +193,9 @@ export function MsmeView({ userRole, orgName }: Props) {
   // half-year has their slot already paid for, and reading the per-period count
   // here would re-lock every returning vendor at the start of each cycle.
   const unlockedIds = useMemo(() => {
-    const canEmailMore = totalEver < vendorLimit
+    const canEmailMore = slotsUsed < vendorLimit
     return new Set(vendors.filter(v => v.lifetime_email_count > 0 || canEmailMore).map(v => v.id))
-  }, [vendors, vendorLimit, totalEver])
+  }, [vendors, vendorLimit, slotsUsed])
 
   // ── GST details modal (shown before MSME pack payment) ───────────────────
   const [showGstModal,   setShowGstModal]   = useState(false)
@@ -276,7 +276,7 @@ export function MsmeView({ userRole, orgName }: Props) {
       if (res.ok) {
         setVendors(data.vendors ?? [])
         setTotal(data.total ?? 0)
-        setTotalEver(data.totalEver ?? data.total ?? 0)
+        setSlotsUsed(data.slotsUsed ?? 0)
         if (data.vendorLimit) setVendorLimit(data.vendorLimit)
         if (data.period)  { setPeriod(data.period); setPeriodEnd(data.period.period_end) }
         if (data.periods) setPeriods(data.periods)
@@ -1256,7 +1256,7 @@ export function MsmeView({ userRole, orgName }: Props) {
             </span>
           </div>
           <p style={{ margin: '4px 0 0', fontSize: 13, color: '#475569', fontWeight: 500 }}>
-            {totalEver}/{vendorLimit} email slots used
+            {slotsUsed}/{vendorLimit} email slots used this term
           </p>
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
@@ -1404,7 +1404,10 @@ export function MsmeView({ userRole, orgName }: Props) {
       )}
 
       {/* ── Getting started banner (shown when no vendors yet) ── */}
-      {!loading && totalEver === 0 && (
+      {/* Keyed on the vendor list, not on slots used. Slots are counted per
+          pack term now, so a firm that renewed reads 0 used and would have
+          been shown "Add your vendors" again on top of its 66 vendors. */}
+      {!loading && vendors.length === 0 && (
         <div data-tour="msme-getting-started" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 12, marginBottom: 24 }}>
           {[
             { step: '1', icon: '➕', title: 'Add your vendors', desc: 'Add vendors manually or bulk-import from Excel', onClick: () => setShowAdd(true) },
@@ -1426,11 +1429,11 @@ export function MsmeView({ userRole, orgName }: Props) {
       )}
 
       {/* ── Vendor limit banner ── */}
-      {totalEver >= vendorLimit && (
+      {slotsUsed >= vendorLimit && (
         <div style={{ background: '#fff7ed', border: '1px solid #fed7aa', borderRadius: 10, padding: '14px 18px', marginBottom: 20, display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
           <div>
             <p style={{ margin: 0, fontWeight: 700, color: '#92400e', fontSize: 14 }}>
-              📦 Email limit reached ({totalEver}/{vendorLimit})
+              📦 Email limit reached for this term ({slotsUsed}/{vendorLimit})
             </p>
             <p style={{ margin: '2px 0 0', fontSize: 12, color: '#b45309' }}>
               Upgrade your pack to email more vendors.
@@ -2032,7 +2035,7 @@ export function MsmeView({ userRole, orgName }: Props) {
               const isCurrent     = pack.tier === packTier
               const isEnterprise  = pack.tier === 'pack_enterprise'
               const isRecommended = pack.recommended && !isCurrent
-              const lockedAfter   = Math.max(0, totalEver - pack.vendor_limit)
+              const lockedAfter   = Math.max(0, slotsUsed - pack.vendor_limit)
               /* A coupon scoped to one pack discounts that pack alone. Showing
                  ₹0 on a plan the server will charge in full is the worst kind
                  of wrong — the customer clicks Purchase expecting free. */
@@ -2542,9 +2545,9 @@ export function MsmeView({ userRole, orgName }: Props) {
                       </tbody>
                     </table>
                   </div>
-                  {totalEver >= vendorLimit && (
+                  {slotsUsed >= vendorLimit && (
                     <div style={{ marginTop: 12, background: '#fff7ed', border: '1px solid #fed7aa', borderRadius: 8, padding: '10px 14px', fontSize: 12, color: '#92400e' }}>
-                      <strong>Heads up:</strong> You&apos;ve used all {vendorLimit} email slots. These vendors will be imported but you&apos;ll need to upgrade your pack before sending them emails.
+                      <strong>Heads up:</strong> You&apos;ve used all {vendorLimit} email slots for this term. These vendors will be imported but you&apos;ll need to upgrade your pack before sending them emails.
                     </div>
                   )}
                   {importProgress && (
