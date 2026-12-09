@@ -103,6 +103,7 @@ export async function GET(req: NextRequest) {
   const [
     { data: vendors, error },
     slots,
+    { count: vendorsTotal },
   ] = await Promise.all([
     vendorsPaged,
     // Pack term and slots used, from the one helper that also backs both send
@@ -113,6 +114,15 @@ export async function GET(req: NextRequest) {
     // on screen. Scoping it would show a firm with its pack nearly full as
     // having plenty of room while viewing one client.
     getSlotUsage(admin, mb.org_id),
+    // Every vendor the firm holds, ignoring the client filter for the same
+    // reason the slot figure does. The upgrade modal needs it to say how many
+    // vendors a given plan would not cover: slots used cannot answer that,
+    // because buying a plan resets the term and zeroes that number.
+    admin
+      .from('msme_vendors')
+      .select('id', { count: 'exact', head: true })
+      .eq('org_id', mb.org_id)
+      .eq('is_deleted', false),
   ])
 
   if (error) {
@@ -233,6 +243,7 @@ export async function GET(req: NextRequest) {
     // Slots used WITHIN THE CURRENT PACK TERM. This was once a lifetime count
     // called totalEver, which meant renewing a pack bought no new allowance.
     slotsUsed: slots.slotsUsed,
+    vendorsTotal: vendorsTotal ?? 0,
     vendorLimit: ent.vendorLimit,
     // Surfaced so the dashboard can show renewal state rather than silently
     // showing fewer slots than the customer thinks they bought.

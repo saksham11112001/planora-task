@@ -107,6 +107,7 @@ export function MsmeView({ userRole, orgName }: Props) {
   const [vendors,       setVendors]       = useState<Vendor[]>([])
   const [total,         setTotal]         = useState(0)
   const [slotsUsed,     setSlotsUsed]     = useState(0)
+  const [vendorsTotal,  setVendorsTotal]  = useState(0)
   const [loading,       setLoading]       = useState(true)
   const [showAdd,       setShowAdd]       = useState(false)
   const [showImport,    setShowImport]    = useState(false)
@@ -277,6 +278,7 @@ export function MsmeView({ userRole, orgName }: Props) {
         setVendors(data.vendors ?? [])
         setTotal(data.total ?? 0)
         setSlotsUsed(data.slotsUsed ?? 0)
+        setVendorsTotal(data.vendorsTotal ?? 0)
         if (data.vendorLimit) setVendorLimit(data.vendorLimit)
         if (data.period)  { setPeriod(data.period); setPeriodEnd(data.period.period_end) }
         if (data.periods) setPeriods(data.periods)
@@ -2035,7 +2037,12 @@ export function MsmeView({ userRole, orgName }: Props) {
               const isCurrent     = pack.tier === packTier
               const isEnterprise  = pack.tier === 'pack_enterprise'
               const isRecommended = pack.recommended && !isCurrent
-              const lockedAfter   = Math.max(0, slotsUsed - pack.vendor_limit)
+              /* Measured against the vendors the firm HOLDS, not against
+                 slots used this term. Buying any plan stamps a fresh term and
+                 resets slots used to zero, so comparing to that number showed
+                 no warning at all to a firm with 66 vendors eyeing a 25-slot
+                 plan — precisely when the warning is worth having. */
+              const lockedAfter   = Math.max(0, vendorsTotal - pack.vendor_limit)
               /* A coupon scoped to one pack discounts that pack alone. Showing
                  ₹0 on a plan the server will charge in full is the worst kind
                  of wrong — the customer clicks Purchase expecting free. */
@@ -2088,7 +2095,7 @@ export function MsmeView({ userRole, orgName }: Props) {
                     </div>
                     {lockedAfter > 0 && (
                       <div style={{ fontSize: 11, color: '#b45309', marginTop: 4 }}>
-                        ⚠ {lockedAfter} vendor{lockedAfter > 1 ? 's' : ''} currently locked — buying a larger plan unlocks all
+                        ⚠ {lockedAfter} of your {vendorsTotal} vendors would not fit this plan — a larger plan covers all of them
                       </div>
                     )}
                   </div>
