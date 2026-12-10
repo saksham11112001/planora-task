@@ -1,0 +1,167 @@
+-- ===========================================================================
+-- MSME slots: diagnose one firm's entitlement, year by year
+-- ===========================================================================
+-- Read-only. Nothing here writes. Run the sections ONE AT A TIME in the
+-- Supabase SQL editor and replace the firm name in each.
+--
+-- Written for the firm that reported "still 66/250 after buying 2026-27".
+-- Run sections 1-3 BEFORE msme_pack_financial_years.sql and 1-4 after, so you
+-- can see what the migration recovered rather than taking it on trust.
+-- ===========================================================================
+
+
+-- ── 1. Payment history, with the financial year each payment falls in ──────
+-- This is the record the overwrite never touched, and what the migration
+-- rebuilds from. Expect one row per purchase, including coupon grants
+-- (gateway = 'free_coupon', amount_paise = 0).
+
+select
+  o.name,
+  mp.paid_at,
+  (case
+     when extract(month from (mp.paid_at at time zone 'Asia/Kolkata')) >= 4
+       then extract(year  from (mp.paid_at at time zone 'Asia/Kolkata'))
+     else extract(year  from (mp.paid_at at time zone 'Asia/Kolkata')) - 1
+   end)::int                        as fy_start,
+  mp.pack_tier,
+  mp.vendor_limit,
+  mp.gateway,
+  mp.amount_paise,
+  mp.status
+from msme_pack_payments mp
+join organisations o on o.id = mp.org_id
+where o.name ilike '%FIRM NAME%'
+order by mp.paid_at;
+
+
+-- ── 2. What the config holds right now ─────────────────────────────────────
+-- Before the migration this is usually a single flat pack — tier,
+-- vendor_limit, paid_at, expires_at — and that is the bug: there was nowhere
+-- to put a second year, so the newest purchase overwrote the previous one.
+-- After the migration there should be a 'years' key with an entry per year.
+
+select
+  o.name,
+  s.config
+from org_feature_settings s
+join organisations o on o.id = s.org_id
+where s.feature_key = 'msme_pack'
+  and o.name ilike '%FIRM NAME%';
+
+
+-- ── 3. Slots actually used, per financial year ─────────────────────────────
+-- Counted the way the application now counts: distinct vendors with at least
+-- one email in either half-year of the financial year. period_end identifies
+-- the half-year, so a 30-09-2026 chase belongs to 2026-27 whenever the emails
+-- were sent.
+--
+-- If a year reads LOWER than you expect, check it against section 5: sends
+-- made before msme_declarations existed have no row here.
+
+select
+  o.name,
+  (case
+     when extract(month from d.period_end) = 9
+       then extract(year from d.period_end)
+     else extract(year from d.period_end) - 1
+   end)::int                        as fy_start,
+  count(distinct d.vendor_id)       as slots_used,
+  min(d.period_end)                 as first_half,
+  max(d.period_end)                 as last_half
+from msme_declarations d
+join organisations o on o.id = d.org_id
+where o.name ilike '%FIRM NAME%'
+  and d.email_count >= 1
+group by o.name, 2
+order by 2;
+
+
+-- ── 4. The answer: what the meter will read, year by year ──────────────────
+-- Entitlement from payment history, usage from declarations — the same two
+-- sources lib/msme/slots.ts uses. "slots_used / vendor_limit" is what the
+-- firm sees on screen when it selects a period in that year.
+--
+-- Entitlement here comes from PAYMENTS, so a pack granted by hand straight
+-- into the config shows as 'free allowance' below even though the firm holds
+-- it. Section 2 is the check for that — compare the two if a year looks wrong.
+--
+-- The reported bug looks like this before the fix:
+--     2025-26   pack_250   66 / 250
+--     2026-27   pack_250   66 / 250      <- wrong, should be 0
+-- and like this after:
+--     2025-26   pack_250   66 / 250
+--     2026-27   pack_250    0 / 250
+
+with target as (
+  select id, name from organisations where name ilike '%FIRM NAME%'
+),
+spans as (
+  select
+    t.id                                                          as org_id,
+    t.name,
+    y                                                             as fy_start,
+    y::text || '-' || lpad(((y + 1) % 100)::text, 2, '0')         as financial_year,
+    make_date(y, 9, 30)                                           as h1,
+    make_date(y + 1, 3, 31)                                       as h2
+  from target t
+  cross join generate_series(
+    extract(year from now() at time zone 'Asia/Kolkata')::int - 2,
+    extract(year from now() at time zone 'Asia/Kolkata')::int + 1
+  ) as g(y)
+)
+select
+  s.name,
+  s.financial_year,
+  coalesce(p.pack_tier, 'free')      as tier,
+  coalesce(p.vendor_limit, 5)        as vendor_limit,
+  (
+    select count(distinct d.vendor_id)
+    from msme_declarations d
+    where d.org_id      = s.org_id
+      and d.period_end in (s.h1, s.h2)
+      and d.email_count >= 1
+  )                                  as slots_used,
+  case when p.pack_tier is null then 'free allowance' else 'paid' end as basis
+from spans s
+left join lateral (
+  -- The most generous pack paid for in that year. Mirrors the migration's
+  -- own tie-break exactly: vendor_limit first, then the latest payment.
+  select mp.pack_tier, mp.vendor_limit
+  from msme_pack_payments mp
+  where mp.org_id    = s.org_id
+    and mp.status    = 'paid'
+    and mp.paid_at  is not null
+    and mp.pack_tier like 'pack\_%'        -- packs only; 'addon_25' is not one
+    and (case
+           when extract(month from (mp.paid_at at time zone 'Asia/Kolkata')) >= 4
+             then extract(year  from (mp.paid_at at time zone 'Asia/Kolkata'))
+           else extract(year  from (mp.paid_at at time zone 'Asia/Kolkata')) - 1
+         end)::int = s.fy_start
+  order by mp.vendor_limit desc, mp.paid_at desc
+  limit 1
+) p on true
+order by s.financial_year;
+
+
+-- ── 5. Sanity check: vendors emailed but with no declaration row ───────────
+-- msme_declarations is where the per-year count comes from, and it was added
+-- after the module shipped. Any vendor emailed before it existed has an
+-- email_count on msme_vendors but no declaration, so it will not appear in
+-- section 3 or 4.
+--
+-- A non-zero number here is not broken data: it means the oldest sends are
+-- uncounted, which errs in the firm's favour. Worth knowing before you quote
+-- a figure back to them.
+
+select
+  o.name,
+  count(*) filter (where v.email_count > 0)                        as vendors_emailed_ever,
+  count(*) filter (where v.email_count > 0 and d.vendor_id is null) as emailed_without_declaration
+from msme_vendors v
+join organisations o on o.id = v.org_id
+left join lateral (
+  select 1 as vendor_id from msme_declarations d2
+   where d2.vendor_id = v.id and d2.email_count >= 1 limit 1
+) d on true
+where o.name ilike '%FIRM NAME%'
+group by o.name;
