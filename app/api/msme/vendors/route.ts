@@ -168,6 +168,9 @@ export async function GET(req: NextRequest) {
       nature_of_business:  d?.nature_of_business  ?? null,
       outstanding_amount:  d?.outstanding_amount  ?? null,
       cert_url:            d?.cert_url            ?? null,
+      // Per period and never carried forward: the proof supports THIS
+      // half-year's balance, so last period's document does not stand in.
+      proof_url:           d?.proof_url           ?? null,
       declarant_name:      d?.declarant_name      ?? null,
       declared_at:         d?.declared_at         ?? null,
       submitted_at:        d?.submitted_at        ?? null,

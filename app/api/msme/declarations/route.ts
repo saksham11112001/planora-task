@@ -37,6 +37,7 @@ import { getApiOrgMembership }      from '@/lib/supabase/apiActiveOrg'
 import { isValidPeriodEnd }         from '@/lib/msme/periods'
 import { ensureDeclaration, syncVendorMirror } from '@/lib/msme/declarations'
 import { buildDeclarationFields }   from '@/lib/msme/declarationInput'
+import { isMsmeStorageUrl }         from '@/lib/msme/storageUrl'
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/
 const MAX_REASON = 500
@@ -50,10 +51,6 @@ const MAX_NOTE   = 500
  * internet, and that URL is then rendered and exported as the vendor's
  * certificate.
  */
-const isInternalUrl = (u: unknown) =>
-  u == null ||
-  (typeof u === 'string' &&
-    (u.startsWith('r2:msme/') || u.includes('/storage/v1/object/public/attachments/msme/')))
 
 export async function PATCH(req: NextRequest) {
   const supabase = await createClient()
@@ -134,7 +131,7 @@ export async function PATCH(req: NextRequest) {
   if (body?.record_offline) {
     const d = body.record_offline
 
-    if (!isInternalUrl(d?.cert_url) || !isInternalUrl(d?.proof_url)) {
+    if (!isMsmeStorageUrl(d?.cert_url) || !isMsmeStorageUrl(d?.proof_url)) {
       return NextResponse.json({ error: 'Invalid file URL' }, { status: 400 })
     }
 

@@ -32,6 +32,9 @@ interface Vendor {
   nature_of_business: 'manufacturer' | 'service_provider' | 'trader' | null
   outstanding_amount: number | null
   cert_url: string | null
+  /** Supporting document for THIS half-year's balance. Per period and never
+   *  carried forward, unlike the Udyam certificate. */
+  proof_url: string | null
   is_not_msme: boolean
   declarant_name: string | null
   declared_at: string | null
@@ -826,11 +829,14 @@ export function MsmeView({ userRole, orgName }: Props) {
     fetchVendors(true)
   }
 
-  // ── View vendor certificate ───────────────────────────────────────────────
-  async function handleViewCert(vendorId: string) {
-    setViewingCert(vendorId)
+  // ── View a document the vendor uploaded ───────────────────────────────────
+  // 'cert' is the Udyam certificate, 'proof' the supporting document for the
+  // declared balance. viewingCert keys the spinner, so it carries the kind
+  // too — otherwise opening the proof would spin the certificate's button.
+  async function handleViewCert(vendorId: string, doc: 'cert' | 'proof' = 'cert') {
+    setViewingCert(doc === 'proof' ? `${vendorId}:proof` : vendorId)
     try {
-      const res  = await fetch(`/api/msme/vendors/${vendorId}/cert`)
+      const res  = await fetch(`/api/msme/vendors/${vendorId}/cert?doc=${doc}`)
       const data = await res.json()
       if (!res.ok || !data.url) { showToast(data.error ?? 'Could not load document', 'error'); return }
       window.open(data.url, '_blank', 'noopener')
@@ -2025,15 +2031,29 @@ export function MsmeView({ userRole, orgName }: Props) {
                     <DetailRow label="Outstanding" value={`₹${Number(selected.outstanding_amount).toLocaleString('en-IN')}`} />
                   )}
                   {selected.submitted_at && <DetailRow label="Submitted" value={new Date(selected.submitted_at).toLocaleDateString('en-IN')} />}
-                  {selected.cert_url && (
-                    <button
-                      onClick={() => handleViewCert(selected.id)}
-                      disabled={viewingCert === selected.id}
-                      style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 8, background: `${ACCENT}12`, border: `1px solid ${ACCENT}40`, borderRadius: 6, padding: '6px 12px', color: ACCENT, fontSize: 12, fontWeight: 600, cursor: 'pointer' }}
-                    >
-                      {viewingCert === selected.id ? '⏳ Opening…' : '📄 View Certificate'}
-                    </button>
-                  )}
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
+                    {selected.cert_url && (
+                      <button
+                        onClick={() => handleViewCert(selected.id)}
+                        disabled={viewingCert === selected.id}
+                        style={{ display: 'flex', alignItems: 'center', gap: 6, background: `${ACCENT}12`, border: `1px solid ${ACCENT}40`, borderRadius: 6, padding: '6px 12px', color: ACCENT, fontSize: 12, fontWeight: 600, cursor: 'pointer' }}
+                      >
+                        {viewingCert === selected.id ? '⏳ Opening…' : '📄 View Certificate'}
+                      </button>
+                    )}
+                    {/* The evidence behind the outstanding figure that goes on
+                        the return. Vendors have always been able to upload it;
+                        until now nothing displayed it, so every one sat unread. */}
+                    {selected.proof_url && (
+                      <button
+                        onClick={() => handleViewCert(selected.id, 'proof')}
+                        disabled={viewingCert === `${selected.id}:proof`}
+                        style={{ display: 'flex', alignItems: 'center', gap: 6, background: '#f1f5f9', border: '1px solid #cbd5e1', borderRadius: 6, padding: '6px 12px', color: '#475569', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}
+                      >
+                        {viewingCert === `${selected.id}:proof` ? '⏳ Opening…' : '🧾 View Balance Proof'}
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
 

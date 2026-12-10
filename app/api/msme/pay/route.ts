@@ -99,9 +99,25 @@ export async function POST(req: NextRequest) {
       !(couponRow.expires_at && new Date(couponRow.expires_at) < new Date()) &&
       !(couponRow.max_uses != null && (couponRow.uses_count ?? 0) >= couponRow.max_uses)
     ) {
-      // Check one-time-use per org
+      /* One redemption per org — always, for a 100% coupon.
+
+          The one_time_use flag was the whole control here, and leaving it as
+          the whole control stopped being safe when packs became per-year. A
+          redemption used to extend a rolling term, so redeeming twice bought
+          nothing the first redemption had not already given. Now it buys a
+          DIFFERENT FINANCIAL YEAR, so a reusable 100% code is worth one free
+          year every time it is entered.
+
+          An admin wanting to give a firm two years says so with
+          duration_months, which grants consecutive years below. Nobody mints
+          a free-pack code meaning "and again whenever they like", so this
+          treats the flag as set rather than making the giveaway opt-out.
+
+          Paid coupons are untouched: a percentage off still has money
+          attached, and reusing one is a discount, not a gift. */
+      const giveaway = effectivePct >= 100
       let alreadyUsed = false
-      if (couponRow.one_time_use) {
+      if (couponRow.one_time_use || giveaway) {
         const { data: ex } = await admin.from('coupon_redemptions').select('id').eq('coupon_id', couponRow.id).eq('org_id', orgId).maybeSingle()
         alreadyUsed = !!ex
       }
@@ -191,7 +207,13 @@ export async function POST(req: NextRequest) {
     // what a buyer may PICK, so a typo cannot be recorded against 1999-00. A
     // grant the firm has already been promised is a different thing, and a
     // multi-year coupon has to be able to reach past next year to honour it.
-    const yearsGranted = Math.max(1, Math.ceil(couponMonths / 12))
+    // Capped. duration_months is admin-entered free text as far as this code
+    // is concerned, and an accidental 1200 would write a hundred years into
+    // the org's config — every one of them a real entitlement nobody meant to
+    // give. Three covers last year, this year and next, which is the whole
+    // range a buyer can even select.
+    const MAX_COUPON_YEARS = 3
+    const yearsGranted = Math.min(MAX_COUPON_YEARS, Math.max(1, Math.ceil(couponMonths / 12)))
     const grantStart   = Number(financialYear.slice(0, 4))
     for (let i = 0; i < yearsGranted; i++) {
       const y  = grantStart + i
