@@ -22,10 +22,16 @@
  * THE TWO COUNTERS
  * ----------------
  * Read lib/msme/declarations.ts first. In short:
- *   lifetimeEmailCount — msme_vendors.email_count. The billing slot ledger.
- *                        Monotonic, never reset.
+ *   lifetimeEmailCount — msme_vendors.email_count. Monotonic, never reset.
+ *                        Says whether this vendor has ever been emailed.
  *   periodEmailCount   — msme_declarations.email_count. Reminders sent for the
  *                        half-year being chased. Restarts each cycle.
+ *
+ * Neither is the slot ledger any more. Slots belong to a FINANCIAL YEAR: the
+ * question is whether this vendor was already emailed during it, which
+ * lib/msme/slots.ts answers from msme_declarations and passes in as
+ * emailedThisYear. Counting slots over a lifetime while selling the pack by
+ * the year meant a renewal bought no new allowance at all.
  *
  * The cap applies to the period count. Applying it to the lifetime count is
  * what would make a vendor chased four times in September unreachable in
@@ -65,6 +71,15 @@ export interface SendInput {
   periodEmailCount:   number
   /** Lifetime emails ever sent to this vendor. The slot ledger. */
   lifetimeEmailCount: number
+  /**
+   * Whether this vendor has already been counted against this financial
+   * year's allowance — SlotUsage.countedVendorIds.has(vendor.id).
+   *
+   * Optional: absent means the caller cannot say, and the old lifetime rule
+   * applies instead. That is the stricter direction, so a caller that has not
+   * been taught about years cannot accidentally give allowance away.
+   */
+  emailedThisYear?:   boolean
   /** 1 (immediate) + the number of configured follow-up intervals. */
   maxEmails:          number
   /** Vendor slots still available in the org's pack. */
@@ -85,6 +100,26 @@ export interface SendInput {
  * org-level budget rather than the vendor, and a vendor who is ineligible
  * anyway must not be counted against that budget.
  */
+/**
+ * Whether emailing this vendor spends one of the year's slots.
+ *
+ * The allowance belongs to a financial year, so what matters is whether this
+ * vendor has already been emailed during that year — not whether they have
+ * ever been emailed. A vendor chased last year is a new slot this year,
+ * because this year's 250 is what this year's payment bought. A vendor
+ * already chased this year is free, which is what keeps the September and
+ * March halves of one year from each charging for the same vendor.
+ */
+export function consumesSlotThisYear(
+  emailedThisYear:    boolean | undefined,
+  lifetimeEmailCount: number,
+): boolean {
+  // The caller could not say which year this vendor belongs to, so fall back
+  // to the rule that held before years existed.
+  if (emailedThisYear === undefined) return lifetimeEmailCount === 0
+  return !emailedThisYear
+}
+
 export function decideSend(o: SendInput): SendDecision {
   // Not `if (o.emailBounced)`: that blocked a soft bounce for ever, so one
   // full inbox on one day permanently silenced a vendor whose address was
@@ -101,9 +136,8 @@ export function decideSend(o: SendInput): SendDecision {
 
   if (o.periodEmailCount >= o.maxEmails) return { send: false, reason: 'max_emails' }
 
-  // A slot is consumed the first time this vendor is EVER emailed. A vendor
-  // already paid for in a previous half-year costs nothing to chase again.
-  const consumesSlot = o.lifetimeEmailCount === 0
+  // Per financial year, not per lifetime — see consumesSlotThisYear.
+  const consumesSlot = consumesSlotThisYear(o.emailedThisYear, o.lifetimeEmailCount)
   if (consumesSlot && o.slotsRemaining <= 0) return { send: false, reason: 'slot_limit' }
 
   return {

@@ -6,7 +6,29 @@ import { createClient }             from '@/lib/supabase/server'
 import { getAuthUser } from '@/lib/supabase/authUser'
 import { createAdminClient }        from '@/lib/supabase/admin'
 import { getApiOrgMembership }      from '@/lib/supabase/apiActiveOrg'
-import { MSME_PACKS, getPackByTier, MSME_ADDON_PACKS, packExpiryFrom } from '@/lib/msme/packs'
+import {
+  MSME_PACKS, getPackByTier, MSME_ADDON_PACKS,
+  isValidFinancialYear, selectableFinancialYears,
+} from '@/lib/msme/packs'
+import { grantYearPack } from '@/lib/msme/packGrant'
+
+/**
+ * The financial year a purchase is for.
+ *
+ * Absent means the current one, so a bare API call still works. Anything
+ * outside last/this/next year is refused rather than recorded: a pack filed
+ * under '1999-00' would sit in the config for ever, entitling nobody.
+ *
+ * Client-supplied on both the order and the verify, and that is safe in a way
+ * the tier is not. Tiers carry different prices, which is why there is a
+ * tier-swap guard below; every year costs the same, so a mismatch between the
+ * year ordered and the year verified cannot buy anything cheaply.
+ */
+function resolveFinancialYear(raw: unknown): string | null {
+  const allowed = selectableFinancialYears(new Date().toISOString())
+  if (raw === undefined || raw === null || raw === '') return allowed[1]
+  return isValidFinancialYear(raw) && allowed.includes(raw) ? raw : null
+}
 import { sendInvoiceEmail }         from '@/lib/email/send'
 import crypto                       from 'crypto'
 
@@ -26,7 +48,14 @@ export async function POST(req: NextRequest) {
   }
 
   const body = await req.json()
-  const { pack_tier, addon_slots, coupon_code } = body as { pack_tier?: string; addon_slots?: number; coupon_code?: string }
+  const { pack_tier, addon_slots, coupon_code, financial_year } = body as {
+    pack_tier?: string; addon_slots?: number; coupon_code?: string; financial_year?: string
+  }
+
+  const financialYear = resolveFinancialYear(financial_year)
+  if (!financialYear) {
+    return NextResponse.json({ error: 'Pick a financial year of last year, this year or next year' }, { status: 400 })
+  }
 
   if (!RZP_KEY_ID || !RZP_KEY_SECRET) {
     return NextResponse.json({
@@ -42,7 +71,7 @@ export async function POST(req: NextRequest) {
 
   // Resolve coupon discount from DB (validates server-side)
   let discountPct   = 0
-  let couponMonths  = 12   // term granted by a 100% coupon; 12 unless the coupon says otherwise
+  let couponMonths  = 12   // months granted by a 100% coupon; 12 unless the coupon says otherwise
   if (coupon_code) {
     const { data: couponRow } = await admin
       .from('coupons')
@@ -152,12 +181,23 @@ export async function POST(req: NextRequest) {
   // ── 100% coupon → skip Razorpay, activate pack directly ──────────────────
   if (discountPct >= 100) {
     const paidAt = new Date().toISOString()
-    await admin.from('org_feature_settings').upsert(
-      { org_id: orgId, feature_key: 'msme_pack', is_enabled: true,
-        // Coupon grants run for the coupon's own duration_months (12 for BNI).
-        config: { tier: pack_tier, vendor_limit: vendorLimit, paid_at: paidAt, expires_at: packExpiryFrom(paidAt, couponMonths) } },
-      { onConflict: 'org_id,feature_key' }
-    )
+
+    // A coupon's duration_months becomes a number of CONSECUTIVE financial
+    // years, rounded up, so a 24-month coupon still grants two years' worth.
+    // Dropping the field and granting a single year would have quietly halved
+    // every coupon written for longer than twelve months.
+    //
+    // Deliberately not clamped to selectableFinancialYears: that list bounds
+    // what a buyer may PICK, so a typo cannot be recorded against 1999-00. A
+    // grant the firm has already been promised is a different thing, and a
+    // multi-year coupon has to be able to reach past next year to honour it.
+    const yearsGranted = Math.max(1, Math.ceil(couponMonths / 12))
+    const grantStart   = Number(financialYear.slice(0, 4))
+    for (let i = 0; i < yearsGranted; i++) {
+      const y  = grantStart + i
+      const fy = `${y}-${String((y + 1) % 100).padStart(2, '0')}`
+      await grantYearPack(admin, orgId, fy, { tier: pack_tier, vendor_limit: vendorLimit }, paidAt)
+    }
     await admin.from('msme_pack_payments').insert({
       org_id: orgId, pack_tier, vendor_limit: vendorLimit,
       amount_paise: 0, gateway: 'free_coupon', status: 'paid', paid_at: paidAt,
@@ -184,7 +224,9 @@ export async function POST(req: NextRequest) {
       amount:   chargeablePaise,
       currency: 'INR',
       receipt:  `msme_${orgId.slice(0, 8)}_${pack_tier}_${Date.now()}`,
-      notes:    { org_id: orgId, pack_tier, org_name: orgName, ...(coupon_code && discountPct > 0 ? { coupon_code: coupon_code.trim().toUpperCase() } : {}) },
+      // financial_year rides on the order so the webhook knows which year was
+      // bought without having to trust anything the browser sends it.
+      notes:    { org_id: orgId, pack_tier, org_name: orgName, financial_year: financialYear, ...(coupon_code && discountPct > 0 ? { coupon_code: coupon_code.trim().toUpperCase() } : {}) },
     }),
   })
   if (!orderRes.ok) {
@@ -227,7 +269,12 @@ export async function PUT(req: NextRequest) {
   const mb = await getApiOrgMembership(supabase, user.id, req, 'org_id, role')
   if (!mb) return NextResponse.json({ error: 'Not a member' }, { status: 403 })
 
-  const { pack_tier, addon_slots, razorpay_order_id, razorpay_payment_id, razorpay_signature } = await req.json()
+  const { pack_tier, addon_slots, razorpay_order_id, razorpay_payment_id, razorpay_signature, financial_year } = await req.json()
+
+  const financialYear = resolveFinancialYear(financial_year)
+  if (!financialYear) {
+    return NextResponse.json({ error: 'Pick a financial year of last year, this year or next year' }, { status: 400 })
+  }
 
   if (!razorpay_order_id || !razorpay_payment_id || !razorpay_signature) {
     return NextResponse.json({ error: 'Missing required fields' }, { status: 400 })
@@ -342,15 +389,9 @@ export async function PUT(req: NextRequest) {
     .maybeSingle()
   if (alreadyPaid) return NextResponse.json({ ok: true, pack_tier, vendor_limit: pack.vendor_limit })
 
-  await admin.from('org_feature_settings').upsert(
-    {
-      org_id:      mb.org_id,
-      feature_key: 'msme_pack',
-      is_enabled:  true,
-      // Packs are annual — stamp the term so entitlement is never open-ended.
-      config:      { tier: pack_tier, vendor_limit: pack.vendor_limit, paid_at: paidAt, expires_at: packExpiryFrom(paidAt) },
-    },
-    { onConflict: 'org_id,feature_key' }
+  await grantYearPack(
+    admin, mb.org_id, financialYear,
+    { tier: pack_tier, vendor_limit: pack.vendor_limit }, paidAt,
   )
 
   await admin.from('msme_pack_payments').upsert(

@@ -4,7 +4,7 @@ import { getAuthUser } from '@/lib/supabase/authUser'
 import { createAdminClient }        from '@/lib/supabase/admin'
 import { getApiOrgMembership }      from '@/lib/supabase/apiActiveOrg'
 import { DEFAULT_EMAIL_SCHEDULE }   from '@/lib/msme/emailSchedule'
-import { resolvePackEntitlement }   from '@/lib/msme/packs'
+import { resolvePackEntitlement, financialYearOf } from '@/lib/msme/packs'
 
 export async function GET(req: NextRequest) {
   const supabase = await createClient()
@@ -35,10 +35,14 @@ export async function GET(req: NextRequest) {
     .maybeSingle()
 
   // Reported through the shared resolver so settings shows the tier the org can
-  // actually use today. Reading config.tier raw would keep announcing
-  // "Professional" after the annual term lapsed.
-  const ent  = resolvePackEntitlement(packRow?.config as any)
-  const pack = { tier: ent.tier, vendor_limit: ent.vendorLimit, expires_at: ent.expiresAt, expired: ent.isExpired }
+  // actually use for the financial year in progress. Reading config.tier raw
+  // would keep announcing "Professional" for a year that was never bought.
+  const financialYear = financialYearOf(new Date().toISOString())
+  const ent  = resolvePackEntitlement(packRow?.config as any, financialYear)
+  const pack = {
+    tier: ent.tier, vendor_limit: ent.vendorLimit,
+    financial_year: ent.financialYear, ends_on: ent.endsOn, is_paid: ent.isPaid,
+  }
 
   const [{ data: ccRow }, { data: contactRow }, { data: rateRow }] = await Promise.all([
     admin.from('org_feature_settings').select('config').eq('org_id', mb.org_id).eq('feature_key', 'msme_cc_email').maybeSingle(),

@@ -3,7 +3,7 @@ import { createClient }             from '@/lib/supabase/server'
 import { getAuthUser } from '@/lib/supabase/authUser'
 import { createAdminClient }        from '@/lib/supabase/admin'
 import { getApiOrgMembership }      from '@/lib/supabase/apiActiveOrg'
-import { resolvePackEntitlement }   from '@/lib/msme/packs'
+import { getSlotUsage }             from '@/lib/msme/slots'
 import {
   currentPeriod, isValidPeriodEnd, describePeriod, periodsForFinancialYear,
   previousPeriod, nextPeriod,
@@ -102,33 +102,27 @@ export async function GET(req: NextRequest) {
 
   const [
     { data: vendors, error },
-    { data: packRow },
-    { data: addonRow },
-    { count: totalEver },
+    slots,
+    { count: vendorsTotal },
   ] = await Promise.all([
     vendorsPaged,
-    admin
-      .from('org_feature_settings')
-      .select('config')
-      .eq('org_id', mb.org_id)
-      .eq('feature_key', 'msme_pack')
-      .maybeSingle(),
-    admin
-      .from('org_feature_settings')
-      .select('config')
-      .eq('org_id', mb.org_id)
-      .eq('feature_key', 'msme_addon_slots')
-      .maybeSingle(),
-    // Count vendors that have ever been emailed (including soft-deleted ones) — these are permanent slots used.
+    // Pack term and slots used, from the one helper that also backs both send
+    // gates — so the meter on screen cannot disagree with what sending allows.
+    //
     // Deliberately NOT narrowed by the client filter: slots are a firm-level
     // entitlement, so the usage figure must stay the same whichever client is
     // on screen. Scoping it would show a firm with its pack nearly full as
     // having plenty of room while viewing one client.
+    getSlotUsage(admin, mb.org_id, period.financialYear),
+    // Every vendor the firm holds, ignoring the client filter for the same
+    // reason the slot figure does. The upgrade modal needs it to say how many
+    // vendors a given plan would not cover: slots used cannot answer that,
+    // because buying a plan resets the term and zeroes that number.
     admin
       .from('msme_vendors')
       .select('id', { count: 'exact', head: true })
       .eq('org_id', mb.org_id)
-      .gt('email_count', 0),
+      .eq('is_deleted', false),
   ])
 
   if (error) {
@@ -239,19 +233,29 @@ export async function GET(req: NextRequest) {
     vendorCountByClient[key] = (vendorCountByClient[key] ?? 0) + 1
   }
 
-  // Packs run for a year. resolvePackEntitlement is the single place that
-  // decides what the term means, so the list, the send gates and settings can
-  // never disagree about whether an org still has its slots.
-  const addonSlots: number = (addonRow?.config as any)?.extra_slots ?? 0
-  const ent = resolvePackEntitlement(packRow?.config as any, addonSlots)
+  // Packs run for a year. getSlotUsage is the single place that decides what
+  // the term means and how much of it is spent, so the list, the send gates
+  // and settings can never disagree about whether an org still has its slots.
+  const ent = slots.entitlement
   const total = shaped.length
   return NextResponse.json({
-    vendors: shaped, total, totalEver: totalEver ?? 0,
+    vendors: shaped, total,
+    // Slots used in the FINANCIAL YEAR of the period on screen. This was once
+    // a lifetime count called totalEver, which meant renewing bought no new
+    // allowance at all. Each year carries its own count now, so it starts
+    // again on 1 April without anything having to go and reset it.
+    slotsUsed: slots.slotsUsed,
+    vendorsTotal: vendorsTotal ?? 0,
     vendorLimit: ent.vendorLimit,
-    // Surfaced so the dashboard can show renewal state rather than silently
-    // showing fewer slots than the customer thinks they bought.
-    packExpiresAt: ent.expiresAt,
-    packExpired:   ent.isExpired,
+    // Which year the figures above belong to, and what covers it. Named so
+    // the UI can say "2026-27" rather than implying the numbers are about the
+    // account as a whole. packTier is this YEAR's tier, which is not
+    // necessarily the tier the account holds today — /api/msme/settings
+    // reports that one.
+    packFinancialYear: ent.financialYear,
+    packTier:          ent.tier,
+    packEndsOn:        ent.endsOn,
+    packIsPaid:        ent.isPaid,
 
     // The selected cycle, and both cycles of its financial year so the UI can
     // offer them without re-deriving the statutory calendar. The adjacent

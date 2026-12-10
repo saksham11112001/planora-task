@@ -11,7 +11,8 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient }         from '@/lib/supabase/admin'
-import { getPackByTier, packExpiryFrom } from '@/lib/msme/packs'
+import { getPackByTier, isValidFinancialYear, financialYearOf } from '@/lib/msme/packs'
+import { grantYearPack } from '@/lib/msme/packGrant'
 import crypto                        from 'crypto'
 
 const WEBHOOK_SECRET = process.env.RAZORPAY_WEBHOOK_SECRET
@@ -59,6 +60,17 @@ export async function POST(req: NextRequest) {
   const notes         = order?.notes  as Record<string, string> | undefined
   const pack_tier  = notes?.pack_tier
   const orgId      = notes?.org_id
+
+  /* Which financial year was bought.
+     Read from the ORDER's notes, which Razorpay echoes back to us and the
+     browser never touches, so this is the one copy of the year that cannot
+     have been tampered with on the way through.
+     Orders placed before packs were sold by year carry no note. Those fall
+     back to the year the payment landed in, which is what the old rolling
+     term would have started on anyway. */
+  const financialYear = isValidFinancialYear(notes?.financial_year)
+    ? notes!.financial_year
+    : financialYearOf(new Date().toISOString())
 
   if (!orderId || !paymentId || !orgId) {
     return NextResponse.json({ ok: true, skipped: true })
@@ -120,16 +132,12 @@ export async function POST(req: NextRequest) {
 
   const pack = getPackByTier(pack_tier)
 
-  // Activate the pack (idempotent — safe to run even if client already verified)
-  await admin.from('org_feature_settings').upsert(
-    {
-      org_id:      orgId,
-      feature_key: 'msme_pack',
-      is_enabled:  true,
-      // Packs are annual — stamp the term so entitlement is never open-ended.
-      config:      { tier: pack_tier, vendor_limit: pack.vendor_limit, paid_at: paidAt, expires_at: packExpiryFrom(paidAt) },
-    },
-    { onConflict: 'org_id,feature_key' }
+  // Activate the pack for that financial year (idempotent — safe to run even
+  // if the client already verified; grantYearPack overwrites that year's entry
+  // with the same values rather than adding a second one).
+  await grantYearPack(
+    admin, orgId, financialYear,
+    { tier: pack_tier, vendor_limit: pack.vendor_limit }, paidAt,
   )
 
   // Mark payment row as paid
