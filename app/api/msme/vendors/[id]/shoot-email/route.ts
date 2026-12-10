@@ -204,39 +204,56 @@ export async function POST(
 
   const sentAt = new Date().toISOString()
 
-  // The vendor row's email_count is the LIFETIME slot ledger: incremented,
-  // never set to a per-period value and never reset. Every slot gate counts
-  // rows where email_count > 0, so writing this period's count here would
-  // hand a consumed slot back the moment a new cycle began.
-  await admin.from('msme_vendors').update({
-    email_count:     vendor.email_count + 1,
-    last_emailed_at: sentAt,
-    // A stale reason from a PREVIOUS soft bounce is cleared on a fresh send,
-    // so "mailbox was full" does not sit on the vendor for ever once the
-    // mailbox has room again. Only a soft bounce can reach this line — the
-    // blocking kinds are refused by decideSend above — and if this send also
-    // fails the webhook writes the reason back.
-    ...(vendor.bounce_reason ? { bounce_reason: null } : {}),
-    // Normally the mirror sets status from the latest declaration; this keeps
-    // the row correct if the declarations table is not there yet.
-    ...(declaration ? {} : { status: 'emailed' }),
-  }).eq('id', id)
-
-  if (declaration) {
-    await admin.from('msme_declarations').update({
-      status:          'emailed',
-      email_count:     attempt,
+  // The email is GONE from here on, so none of the bookkeeping below is
+  // allowed to turn into a failure the caller sees. Unwrapped, a throw in any
+  // of these became a 500 — and Next answers a 500 with an HTML page the
+  // client cannot parse, so the firm was told the send failed, pressed the
+  // button again, and the vendor received the same chase twice.
+  try {
+    // The vendor row's email_count is the LIFETIME chase counter:
+    // incremented, never set to a per-period value and never reset. Slots are
+    // no longer counted from it — that moved to declarations per financial
+    // year, see lib/msme/slots.ts — but it is still what separates a vendor
+    // who has never been contacted from one who has, and what the list shows
+    // as the all-time total.
+    await admin.from('msme_vendors').update({
+      email_count:     vendor.email_count + 1,
       last_emailed_at: sentAt,
-    }).eq('id', declaration.id)
-    await syncVendorMirror(admin, id)
-  }
+      // A stale reason from a PREVIOUS soft bounce is cleared on a fresh send,
+      // so "mailbox was full" does not sit on the vendor for ever once the
+      // mailbox has room again. Only a soft bounce can reach this line — the
+      // blocking kinds are refused by decideSend above — and if this send also
+      // fails the webhook writes the reason back.
+      ...(vendor.bounce_reason ? { bounce_reason: null } : {}),
+      // Normally the mirror sets status from the latest declaration; this keeps
+      // the row correct if the declarations table is not there yet.
+      ...(declaration ? {} : { status: 'emailed' }),
+    }).eq('id', id)
 
-  await admin.from('msme_email_log').insert({
-    vendor_id: id,
-    org_id: mb.org_id,
-    attempt_no: attempt,
-    period_end: periodEnd,
-  })
+    if (declaration) {
+      await admin.from('msme_declarations').update({
+        status:          'emailed',
+        email_count:     attempt,
+        last_emailed_at: sentAt,
+      }).eq('id', declaration.id)
+      await syncVendorMirror(admin, id)
+    }
+
+    await admin.from('msme_email_log').insert({
+      vendor_id: id,
+      org_id: mb.org_id,
+      attempt_no: attempt,
+      period_end: periodEnd,
+    })
+  } catch (bookErr) {
+    // Logged with the vendor id so the row can be reconciled by hand. What
+    // the firm sees is a chase counter one behind, which the next send or the
+    // vendor's submission corrects.
+    console.error(
+      '[msme/shoot-email] email delivered but bookkeeping failed for vendor',
+      id, (bookErr as Error)?.message ?? bookErr,
+    )
+  }
 
   return NextResponse.json({ ok: true, attempt, formUrl, period_end: periodEnd })
 }
