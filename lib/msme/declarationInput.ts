@@ -19,6 +19,22 @@
 /** Udyam Registration Number, e.g. UDYAM-MH-15-0012345. */
 export const UDYAM_REGEX = /^UDYAM-[A-Z]{2}-\d{2}-\d{7}$/
 
+/**
+ * Upper bound on a declared balance: one lakh crore rupees.
+ *
+ * Not a business rule — a guard against a number that breaks the report it
+ * feeds. The figure arrives from a text box on a form filled in by a third
+ * party, and section43b's money() rounds with `value * 100`, which overflows
+ * to Infinity well before Number does. Infinity then propagates through the
+ * schedule total and `JSON.stringify` emits it as **null**, so one vendor
+ * typing a long enough number empties the total for every other vendor in the
+ * return — silently, and on a screen a CA reads before filing.
+ *
+ * Set where no real MSME supplier balance can reach, so it only ever catches
+ * a slipped key or a paste into the wrong box.
+ */
+export const MAX_OUTSTANDING_AMOUNT = 1e12
+
 export const MSME_CATEGORIES = ['micro', 'small', 'medium'] as const
 export const BUSINESS_NATURES = ['manufacturer', 'service_provider', 'trader'] as const
 
@@ -107,6 +123,9 @@ export function buildDeclarationFields(
     const n = Number(amtRaw)
     if (!Number.isFinite(n) || n < 0) {
       return { ok: false, error: 'Outstanding amount must be a non-negative number' }
+    }
+    if (n > MAX_OUTSTANDING_AMOUNT) {
+      return { ok: false, error: 'Outstanding amount looks too large — please check the figure' }
     }
     amount = n
   }

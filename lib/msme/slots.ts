@@ -81,6 +81,27 @@ export async function getSlotUsage(
       .eq('org_id', orgId).eq('feature_key', 'msme_addon_slots').maybeSingle(),
   ])
 
+  /* ADD-ON SLOTS ARE NOT YEAR-SCOPED, AND THE PACK NOW IS.
+  
+      msme_addon_slots holds one cumulative `extra_slots` number with no
+      financial year attached. That was right when a pack was bought once and
+      held forever — an add-on topped it up, permanently, and there was no
+      year for it to belong to. Packs are now per financial year, so the two
+      no longer line up: 25 add-on slots bought in one year are added to every
+      later year's limit as well, for free.
+  
+      It cannot be reached today. handleAddon() in MsmeView has no caller — the
+      add-on purchase UI was never built — so no org can hold extra_slots
+      unless one is written by hand or by a direct API call, and the only
+      person who can make that call is a paying owner or admin of the org.
+      Nothing is leaking right now.
+  
+      It is left as it is on purpose, because the fix is a PRICING decision
+      rather than a defect to patch: an add-on could reasonably be sold as
+      permanent extra capacity, or as capacity for one year like the pack it
+      extends. Whoever builds the purchase UI has to answer that first. If the
+      answer is per-year, extra_slots needs the same `years` treatment
+      MsmePackConfig got, and lib/msme/packGrant.ts is the model for it. */
   const entitlement = resolvePackEntitlement(
     packRow?.config as MsmePackConfig | null | undefined,
     financialYear,

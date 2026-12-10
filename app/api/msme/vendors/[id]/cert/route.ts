@@ -1,5 +1,15 @@
-// Generates a short-lived signed URL for a vendor's uploaded Udyam certificate.
+// Generates a short-lived signed URL for a document a vendor uploaded.
 // Handles both R2-stored files (r2:key) and public Supabase Storage URLs.
+//
+// ?doc=cert  (default) the Udyam certificate
+// ?doc=proof            the supporting document for the declared balance
+//
+// The proof had no way to be read at all. Vendors could upload one — the form
+// offers it, the upload route stores it under proof_url, and the submit route
+// validates it — but nothing ever served it and no screen showed it, so every
+// proof ever uploaded sat in the bucket unseen. It is the evidence behind the
+// outstanding figure that goes on the return, which makes it the one document
+// a reviewer would most want to open.
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient }             from '@/lib/supabase/server'
 import { getAuthUser } from '@/lib/supabase/authUser'
@@ -19,18 +29,30 @@ export async function GET(
   const mb = await getApiOrgMembership(supabase, user.id, req, 'org_id, role')
   if (!mb) return NextResponse.json({ error: 'Not a member' }, { status: 403 })
 
+  // Anything other than an explicit 'proof' is the certificate, so an older
+  // client that sends no parameter keeps its existing behaviour exactly.
+  const doc    = req.nextUrl.searchParams.get('doc') === 'proof' ? 'proof' : 'cert'
+  const column = doc === 'proof' ? 'proof_url' : 'cert_url'
+
   const admin = createAdminClient()
   const { data: vendor } = await admin
     .from('msme_vendors')
-    .select('id, vendor_name, cert_url, org_id')
+    .select('id, vendor_name, cert_url, proof_url, org_id')
     .eq('id', id)
     .eq('org_id', mb.org_id)
     .maybeSingle()
 
   if (!vendor) return NextResponse.json({ error: 'Vendor not found' }, { status: 404 })
-  if (!vendor.cert_url) return NextResponse.json({ error: 'No certificate uploaded' }, { status: 404 })
 
-  const certUrl = vendor.cert_url as string
+  const stored = (vendor as Record<string, unknown>)[column] as string | null
+  if (!stored) {
+    return NextResponse.json(
+      { error: doc === 'proof' ? 'No supporting document uploaded' : 'No certificate uploaded' },
+      { status: 404 },
+    )
+  }
+
+  const certUrl = stored
 
   if (certUrl.startsWith('r2:')) {
     if (!R2_CONFIGURED) {

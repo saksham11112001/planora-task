@@ -163,11 +163,13 @@ type Admin = {
 
 /** Read one vendor's declaration for a period, or null. */
 export async function getDeclaration(
-  admin: Admin, vendorId: string, periodEnd: string,
+  admin: Admin, orgId: string, vendorId: string, periodEnd: string,
 ): Promise<Declaration | null> {
   const { data } = await admin
     .from('msme_declarations')
     .select(DECLARATION_COLS)
+    // See the note in ensureDeclarations: org_id on every admin-client query.
+    .eq('org_id', orgId)
     .eq('vendor_id', vendorId)
     .eq('period_end', periodEnd)
     .maybeSingle()
@@ -178,11 +180,12 @@ export async function getDeclaration(
  *  forward from. Ordered by period_end so it works however many cycles the
  *  vendor has been through, and skips a half-year they were not asked about. */
 export async function getPreviousDeclaration(
-  admin: Admin, vendorId: string, periodEnd: string,
+  admin: Admin, orgId: string, vendorId: string, periodEnd: string,
 ): Promise<Declaration | null> {
   const { data } = await admin
     .from('msme_declarations')
     .select(DECLARATION_COLS)
+    .eq('org_id', orgId)
     .eq('vendor_id', vendorId)
     .lt('period_end', periodEnd)
     .order('period_end', { ascending: false })
@@ -205,10 +208,10 @@ export async function ensureDeclaration(
   const { orgId, vendorId, periodEnd } = opts
   if (!isValidPeriodEnd(periodEnd)) return null
 
-  const existing = await getDeclaration(admin, vendorId, periodEnd)
+  const existing = await getDeclaration(admin, orgId, vendorId, periodEnd)
   if (existing) return existing
 
-  const prev = await getPreviousDeclaration(admin, vendorId, periodEnd)
+  const prev = await getPreviousDeclaration(admin, orgId, vendorId, periodEnd)
 
   const { data, error } = await admin
     .from('msme_declarations')
@@ -225,7 +228,7 @@ export async function ensureDeclaration(
   if (error) {
     // 23505 = unique violation: another request created it first.
     if ((error as { code?: string }).code === '23505') {
-      return getDeclaration(admin, vendorId, periodEnd)
+      return getDeclaration(admin, orgId, vendorId, periodEnd)
     }
     console.error('[msme/declarations] insert failed:', error.message)
     return null
@@ -258,6 +261,13 @@ export async function ensureDeclarations(
       const { data } = await admin
         .from('msme_declarations')
         .select(DECLARATION_COLS)
+        // org_id as well as the vendor ids. A vendor id belongs to exactly one
+        // org, so today the ids already scope this — but these run on the
+        // admin client with RLS bypassed, and CLAUDE.md requires every query
+        // to filter by org_id for the reason the reports route gives: a filter
+        // that is merely implied by an earlier query is the kind that survives
+        // a refactor the implication does not.
+        .eq('org_id', orgId)
         .eq('period_end', periodEnd)
         .in('vendor_id', part)
       rows.push(...((data as Declaration[] | null) ?? []))
@@ -272,11 +282,18 @@ export async function ensureDeclarations(
 
   // Every earlier declaration for the vendors that need one, newest first, so
   // the first row seen per vendor is the one to carry forward.
+  //
+  // Newest-first across the whole chunk, deliberately. If this ever came back
+  // capped at PostgREST's 1000 rows, the rows lost would be the OLDEST — and
+  // the only row wanted per vendor is their newest, so a cap costs at worst a
+  // carry-forward for a vendor whose last declaration is many periods old.
+  // Ordering by vendor first would instead drop whole vendors at the tail.
   const prevByVendor = new Map<string, Declaration>()
   for (const part of chunk(missing)) {
     const { data } = await admin
       .from('msme_declarations')
       .select(DECLARATION_COLS)
+      .eq('org_id', orgId)
       .lt('period_end', periodEnd)
       .in('vendor_id', part)
       .order('period_end', { ascending: false })
@@ -313,7 +330,7 @@ export async function ensureDeclarations(
  * already on file" framing.
  */
 export async function getPreviousDeclarations(
-  admin: Admin, vendorIds: string[], periodEnd: string,
+  admin: Admin, orgId: string, vendorIds: string[], periodEnd: string,
 ): Promise<Map<string, Declaration>> {
   const out = new Map<string, Declaration>()
   if (vendorIds.length === 0) return out
@@ -321,6 +338,9 @@ export async function getPreviousDeclarations(
     const { data } = await admin
       .from('msme_declarations')
       .select(DECLARATION_COLS)
+      // See the note in ensureDeclarations: org_id is required on every query
+      // against the admin client, implied or not.
+      .eq('org_id', orgId)
       .lt('period_end', periodEnd)
       .in('vendor_id', part)
       .order('period_end', { ascending: false })

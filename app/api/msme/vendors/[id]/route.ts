@@ -50,13 +50,18 @@ export async function PATCH(
     // "Email cannot be changed after the first email has been sent" — the
     // screen told the firm to do something the API forbade.
     //
-    // Slots are unaffected: they are counted as rows with email_count > 0,
-    // which this does not change, and decideSend only consumes a new slot
-    // when lifetimeEmailCount is 0.
+    // Slots are unaffected: a slot is a vendor with at least one chase
+    // recorded against a declaration in the financial year (lib/msme/slots.ts),
+    // and correcting an address changes no declaration.
     if (vendor.email_count > 0 && !vendor.email_bounced) {
       return NextResponse.json({ error: 'Email cannot be changed after the first email has been sent' }, { status: 422 })
     }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.vendor_email)) {
+    // Validated on the NORMALISED address, which is what gets stored. Testing
+    // the raw value rejected anything with surrounding whitespace — so an
+    // address pasted out of a spreadsheet or an email client, which is how
+    // most of them arrive, came back "Invalid email address" while the very
+    // same characters would have been trimmed and saved happily.
+    if (!newEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail)) {
       return NextResponse.json({ error: 'Invalid email address' }, { status: 400 })
     }
   }
@@ -127,8 +132,10 @@ export async function DELETE(
   // sibling active, and re-adding the vendor was refused with "a vendor with
   // this email already exists" — the address looked permanently burnt.
   //
-  // Slots are unaffected: they are counted from email_count > 0 across all
-  // rows including deleted ones, so nothing is freed by this that should not be.
+  // Slots are unaffected. A slot is a vendor with a chase recorded against a
+  // declaration in the financial year (lib/msme/slots.ts), and declarations
+  // are not filtered by is_deleted — so removing a vendor does not hand back
+  // an allowance that was already spent on emailing them.
   const { data: target } = await admin
     .from('msme_vendors')
     .select('vendor_email')

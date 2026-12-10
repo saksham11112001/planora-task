@@ -87,7 +87,7 @@ export async function POST(req: NextRequest) {
   // Paged: matching against a truncated vendor list would report "no tracked
   // vendor matches this party" for every supplier past the 1000th, which reads
   // as a data problem at the firm's end rather than ours.
-  const { data: vendors, error: vendorErr } = await fetchAllRows<{
+  const { data: vendors, error: vendorErr, truncated } = await fetchAllRows<{
     id: string; vendor_name: string; gstin: string | null
   }>((from, to) => {
     let q = admin
@@ -103,6 +103,15 @@ export async function POST(req: NextRequest) {
       { error: (vendorErr as { message?: string }).message ?? 'Failed to load vendors' },
       { status: 500 },
     )
+  }
+  // Truncation was read off and dropped. Matching against a short list is the
+  // failure the comment above describes, just with a different cause, so it
+  // gets the same treatment: refuse rather than blame the firm's sheet.
+  if (truncated) {
+    console.error('[msme/invoices] vendor read hit the row ceiling for org', mb.org_id)
+    return NextResponse.json({
+      error: 'Too many vendors to match this ledger against in one go. Please contact support.',
+    }, { status: 503 })
   }
 
   const result = matchLedger(

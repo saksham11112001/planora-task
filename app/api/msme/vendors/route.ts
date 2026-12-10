@@ -168,6 +168,9 @@ export async function GET(req: NextRequest) {
       nature_of_business:  d?.nature_of_business  ?? null,
       outstanding_amount:  d?.outstanding_amount  ?? null,
       cert_url:            d?.cert_url            ?? null,
+      // Per period and never carried forward: the proof supports THIS
+      // half-year's balance, so last period's document does not stand in.
+      proof_url:           d?.proof_url           ?? null,
       declarant_name:      d?.declarant_name      ?? null,
       declared_at:         d?.declared_at         ?? null,
       submitted_at:        d?.submitted_at        ?? null,
@@ -391,16 +394,17 @@ export async function POST(req: NextRequest) {
         status:         'pending',
         // email_count and last_emailed_at are deliberately NOT reset.
         //
-        // They are the slot ledger, not display state: every gate counts rows
-        // where email_count > 0, across deleted rows too, so that a slot stays
-        // consumed once an email has gone out. Zeroing it here handed the slot
-        // back and made the whole permanence scheme defeatable in three clicks
-        // — email 25 vendors, delete them, re-add the same 25, and the counter
-        // reads zero again while the declarations already collected stay in the
-        // table. Repeat, and a 25-vendor pack tracks any number of vendors.
+        // What keeps the slot consumed is this update reusing the EXISTING
+        // row: a slot is a vendor_id with a chase recorded against one of the
+        // year's declarations (lib/msme/slots.ts), the declarations are not
+        // touched here, and the vendor_id does not change — so re-adding
+        // reuses the slot rather than releasing it. That is what the
+        // anti-gaming migration intended. Email 25 vendors, delete them,
+        // re-add the same 25, and the meter still reads 25.
         //
-        // Re-adding reuses the existing slot, which is what the anti-gaming
-        // migration intended; it was never meant to release it.
+        // email_count stays for a second reason: it is the lifetime chase
+        // total the list displays, and zeroing it would show a long-chased
+        // vendor as never contacted.
       })
       .eq('id', deleted.id)
       .select()

@@ -37,6 +37,10 @@ type OrgRow = {
   pack_tier: string
   vendor_limit: number
   paid_at: string | null
+  /** Every financial year this org holds a pack for, oldest first. A firm that
+   *  has already bought next year, or is still owed last year, is visible
+   *  instead of being flattened into one tier. */
+  years_held: string[]
   vendor_count: number
   deleted_count: number
   status_breakdown: Record<string, number>
@@ -48,6 +52,11 @@ export default function MsmeAdminView() {
   const [loading, setLoading] = useState(true)
   const [error, setError]     = useState('')
   const [search, setSearch]   = useState('')
+  // Every figure on this screen is a sum over reads that span all orgs, so a
+  // capped or failed read does not make the dashboard slightly off — it makes
+  // it confidently wrong. The endpoint says when that happened; this shows it.
+  const [incomplete, setIncomplete] = useState(false)
+  const [financialYear, setFinancialYear] = useState('')
 
   useEffect(() => {
     fetch('/api/admin/msme-stats')
@@ -56,6 +65,8 @@ export default function MsmeAdminView() {
         if (d.error) { setError(d.error); return }
         setSummary(d.summary)
         setOrgs(d.orgs)
+        setIncomplete(!!d.incomplete)
+        setFinancialYear(d.financial_year ?? '')
       })
       .catch(() => setError('Failed to load'))
       .finally(() => setLoading(false))
@@ -77,8 +88,24 @@ export default function MsmeAdminView() {
 
       <div style={{ marginBottom: 24 }}>
         <h1 style={{ margin: 0, fontSize: 20, fontWeight: 800, color: DARK }}>MSME Admin Dashboard</h1>
-        <p style={{ margin: '4px 0 0', fontSize: 13, color: MUTED }}>Organisation and vendor overview</p>
+        <p style={{ margin: '4px 0 0', fontSize: 13, color: MUTED }}>
+          Organisation and vendor overview
+          {/* Named, because packs are held per year: a tier with no year beside
+              it does not say which year it is the tier FOR. */}
+          {financialYear && <> &middot; packs shown for FY {financialYear}</>}
+        </p>
       </div>
+
+      {incomplete && (
+        <div style={{ background: '#fef2f2', border: '1px solid #fecaca', borderRadius: 10, padding: '12px 14px', marginBottom: 16 }}>
+          <div style={{ fontSize: 13, fontWeight: 700, color: '#b91c1c' }}>These numbers are incomplete</div>
+          <div style={{ fontSize: 12, color: '#b91c1c', marginTop: 3 }}>
+            Part of the data could not be read, so the totals and the org list below
+            are both short. Reload; if it persists, check the server logs before
+            acting on anything here.
+          </div>
+        </div>
+      )}
 
       {/* Summary cards */}
       {summary && (
@@ -158,6 +185,16 @@ export default function MsmeAdminView() {
                       color: o.pack_tier === 'free' ? MUTED : TEAL,
                       border: `1px solid ${o.pack_tier === 'free' ? BORDER : 'rgba(13,148,136,0.25)'}`,
                     }}>{TIER_LABELS[o.pack_tier] ?? o.pack_tier}</span>
+                    {/* The badge is this year's tier only. A firm that has
+                        bought next year too, or that is still owed last year,
+                        would otherwise look identical to one on a single
+                        year — and that difference is exactly what the support
+                        queries are about. */}
+                    {o.years_held?.length > 0 && (
+                      <div style={{ fontSize: 10, color: MUTED, marginTop: 3 }}>
+                        {o.years_held.join(' · ')}
+                      </div>
+                    )}
                   </td>
                   <td style={{ padding: '10px 14px', color: DARK, borderBottom: `1px solid ${BORDER}` }}>
                     {o.vendor_count}

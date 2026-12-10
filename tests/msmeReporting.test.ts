@@ -234,7 +234,20 @@ test('a nil balance is excluded — there is nothing to report', () => {
 test('an answer with no category is not reportable', () => {
   const s = buildForm1([decl({ category: null })])
   assert.equal(s.rows.length, 0)
-  assert.equal(s.excluded[0].reason, 'no_declaration')
+  // Its OWN reason, not 'no_declaration'. Telling the firm no declaration
+  // arrived from a vendor who replied sends them chasing a form they already
+  // have, instead of the one field that is missing.
+  assert.equal(s.excluded[0].reason, 'no_category')
+})
+
+test('a vendor who answered is never reported as not having answered', () => {
+  const s = buildForm1([
+    decl({ vendorName: 'Replied',  status: 'submitted', category: null }),
+    decl({ vendorName: 'Silent',   status: 'emailed',   category: 'micro' }),
+  ])
+  const by = new Map(s.excluded.map(e => [e.vendorName, e.reason]))
+  assert.equal(by.get('Replied'), 'no_category')
+  assert.equal(by.get('Silent'),  'no_declaration')
 })
 
 test('fields the form requires but we lack are named, not left blank', () => {

@@ -10,7 +10,7 @@
  */
 import { test, describe } from 'node:test'
 import assert from 'node:assert/strict'
-import { buildDeclarationFields } from '../lib/msme/declarationInput.ts'
+import { buildDeclarationFields, MAX_OUTSTANDING_AMOUNT } from '../lib/msme/declarationInput.ts'
 
 const NOW = '2026-09-30T00:00:00.000Z'
 
@@ -116,4 +116,47 @@ describe('buildDeclarationFields — not-MSME path', () => {
       { is_not_msme: true, declarant_name: '  R. Mehta  ' }, NOW))
     assert.equal(f.declarant_name, 'R. Mehta')
   })
+})
+
+/* ── the declared balance cannot break the report it feeds ───────────────── */
+
+test('an absurd balance is refused instead of nulling the whole return', () => {
+  // section43b's money() rounds with value * 100, which overflows to Infinity
+  // long before Number does, and JSON.stringify emits Infinity as null. One
+  // vendor typing a long enough figure therefore emptied the schedule total
+  // for every other vendor — on the screen a CA reads before filing.
+  const r = buildDeclarationFields({
+    udyam_number: 'UDYAM-MH-15-0012345',
+    msme_category: 'micro', nature_of_business: 'trader',
+    outstanding_amount: 1e308,
+  }, NOW)
+  assert.equal(r.ok, false)
+})
+
+test('a balance at the bound is accepted, just above it is not', () => {
+  const at = buildDeclarationFields({
+    udyam_number: 'UDYAM-MH-15-0012345',
+    msme_category: 'micro', nature_of_business: 'trader',
+    outstanding_amount: MAX_OUTSTANDING_AMOUNT,
+  }, NOW)
+  assert.equal(at.ok, true)
+
+  const over = buildDeclarationFields({
+    udyam_number: 'UDYAM-MH-15-0012345',
+    msme_category: 'micro', nature_of_business: 'trader',
+    outstanding_amount: MAX_OUTSTANDING_AMOUNT + 1,
+  }, NOW)
+  assert.equal(over.ok, false)
+})
+
+test('ordinary balances are untouched by the bound', () => {
+  for (const amt of [0, 1, 45_000, 2_50_00_000]) {
+    const r = buildDeclarationFields({
+      udyam_number: 'UDYAM-MH-15-0012345',
+      msme_category: 'small', nature_of_business: 'manufacturer',
+      outstanding_amount: amt,
+    }, NOW)
+    assert.equal(r.ok, true, `rejected ${amt}`)
+    if (r.ok) assert.equal(r.fields.outstanding_amount, amt)
+  }
 })

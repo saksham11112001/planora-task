@@ -13,6 +13,7 @@ import { currentPeriod, isValidPeriodEnd, describePeriod } from '@/lib/msme/peri
 import { msmeToday }            from '@/lib/msme/today'
 import { ensureDeclarations, getPreviousDeclarations } from '@/lib/msme/declarations'
 import { planSends, sendSkipText }  from '@/lib/msme/sendEligibility'
+import { chunk }                    from '@/lib/supabase/fetchAll'
 import crypto                       from 'crypto'
 
 const APP_URL = process.env.NEXT_PUBLIC_APP_URL ?? 'https://upfloat.co'
@@ -69,27 +70,49 @@ export async function POST(req: NextRequest) {
   const cc                      = (ccRow?.config as { email?: string } | null)?.email || undefined
   const contactPerson           = (contactRow?.config as { name?: string; email?: string; phone?: string } | null) ?? null
 
-  // Fetch all requested vendors in one query (scoped to this org)
-  const { data: vendors } = await admin
-    .from('msme_vendors')
-    .select('id, vendor_name, vendor_email, status, email_count, email_bounced, bounce_reason')
-    .eq('org_id', mb.org_id)
-    .eq('is_deleted', false)
-    // Deliberately NOT filtered on email_bounced here. That filter could not
-    // tell an opt-out from a mailbox that was full for an hour, so it silenced
-    // the second kind for ever; and a vendor dropped by the query vanishes
-    // from the response with no reason attached. planSends blocks the ones
-    // that must be blocked and reports every skip with its cause.
-    .in('id', vendor_ids)
+  // Fetch the requested vendors, CHUNKED.
+  //
+  // This was one .in() over the whole batch. At the 500-id cap that is about
+  // 20 KB of query string — PostgREST reads a select as a GET — and the
+  // proxies in front of Postgres answer a URL that long with 414. A 414 comes
+  // back as no rows, so the largest sends, the ones a firm runs at the
+  // deadline, would have reported "0 sent" with no error and no explanation.
+  // lib/supabase/fetchAll.ts carries this exact warning; the CA spawn job hit
+  // it first.
+  const vendors: Array<{
+    id: string; vendor_name: string; vendor_email: string; status: string
+    email_count: number; email_bounced: boolean; bounce_reason: string | null
+  }> = []
+  for (const part of chunk(vendor_ids)) {
+    const { data, error } = await admin
+      .from('msme_vendors')
+      .select('id, vendor_name, vendor_email, status, email_count, email_bounced, bounce_reason')
+      .eq('org_id', mb.org_id)
+      .eq('is_deleted', false)
+      // Deliberately NOT filtered on email_bounced here. That filter could not
+      // tell an opt-out from a mailbox that was full for an hour, so it silenced
+      // the second kind for ever; and a vendor dropped by the query vanishes
+      // from the response with no reason attached. planSends blocks the ones
+      // that must be blocked and reports every skip with its cause.
+      .in('id', part)
+    if (error) {
+      // Refuse the batch rather than send to the part that happened to load.
+      // A partial send is the worst outcome here: the firm cannot tell which
+      // vendors went, and re-running charges the gate again for the rest.
+      console.error('[msme/bulk-shoot] vendor read failed:', error.message)
+      return NextResponse.json({ error: 'Could not load the selected vendors. Please try again.' }, { status: 503 })
+    }
+    if (data) vendors.push(...(data as typeof vendors))
+  }
 
-  if (!vendors?.length) return NextResponse.json({ sent: 0, failed: 0, errors: [] })
+  if (!vendors.length) return NextResponse.json({ sent: 0, failed: 0, errors: [] })
 
   // Open this period's declaration for each vendor, pre-filled from their
   // previous one. Batched: per-vendor calls would be ~1500 round trips for a
   // 500-vendor batch and would not finish inside the request.
   const [declarations, previous] = await Promise.all([
     ensureDeclarations(admin, { orgId: mb.org_id, vendorIds: vendors.map(v => v.id), periodEnd }),
-    getPreviousDeclarations(admin, vendors.map(v => v.id), periodEnd),
+    getPreviousDeclarations(admin, mb.org_id, vendors.map(v => v.id), periodEnd),
   ])
 
   // One shared rule for eligibility, with the slot budget drawn down in order.
@@ -191,12 +214,25 @@ export async function POST(req: NextRequest) {
       // cache: status is written directly below, and the next submission
       // recomputes it exactly. The single-vendor send, which is not a fan-out,
       // still syncs it properly.
-      await Promise.all([
+      // The email is GONE. Nothing below can un-send it, so nothing below is
+      // allowed to report it as a failure.
+      //
+      // These writes used to sit in the same Promise.all the send threw from,
+      // so a database hiccup after a successful delivery marked the vendor
+      // failed. The firm would then press send again and the vendor would get
+      // a second copy of a mail they already had — the one outcome this whole
+      // module exists to avoid, caused by the bookkeeping rather than the
+      // sending.
+      try {
+        await Promise.all([
         admin.from('msme_vendors').update({
-          // The LIFETIME slot ledger: incremented, never set to a per-period
-          // value and never reset. Every slot gate counts rows where
-          // email_count > 0, so writing this period's count here would hand a
-          // consumed slot back each new cycle.
+          // The LIFETIME chase counter: incremented, never set to a
+          // per-period value and never reset. It is what the list shows as
+          // "emailed 7 times, ever", and what tells a vendor who has never
+          // been contacted from one who has. Slots are no longer counted from
+          // it — that moved to declarations per financial year, see
+          // lib/msme/slots.ts — but resetting it would still misreport every
+          // returning vendor as new.
           email_count:     vendor.email_count + 1,
           last_emailed_at: sentAt,
           status:          'emailed',
@@ -220,7 +256,16 @@ export async function POST(req: NextRequest) {
             last_emailed_at: sentAt,
           }).eq('id', declaration.id),
         ] : []),
-      ])
+        ])
+      } catch (bookErr) {
+        // Logged with the vendor id so the row can be reconciled by hand. The
+        // visible consequence of landing here is a chase counter one behind,
+        // which the next send or submission corrects.
+        console.error(
+          '[msme/bulk-shoot] email delivered but bookkeeping failed for vendor',
+          vendor.id, (bookErr as Error)?.message ?? bookErr,
+        )
+      }
 
       return vendor.id
     })

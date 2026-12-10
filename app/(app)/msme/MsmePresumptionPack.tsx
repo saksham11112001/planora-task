@@ -127,19 +127,38 @@ export default function MsmePresumptionPack(p: PresumptionPackProps) {
           </tbody>
         </table>
 
-        {/* The claim this document makes, stated plainly. */}
+        {/* The claim this document makes, stated plainly.
+            
+            Only when there is something to claim. Printed unconditionally, a
+            pack with an empty Section A asserted a presumption over nobody —
+            "no response had been received, and the period has elapsed in each
+            case" about a list with no members. Vacuously true, and exactly the
+            sentence that should not be sitting in a filed document when the
+            honest statement is that no vendor qualifies yet. */}
         <div style={{
           marginTop: 22, background: '#f8fafc', border: '1px solid #e2e8f0',
           borderRadius: 8, padding: '14px 18px',
         }}>
           <p style={{ margin: 0, fontSize: 12.5, lineHeight: 1.75, color: '#334155' }}>
-            Each vendor listed in <strong>Section A</strong> was sent a written request to confirm
-            whether it is registered as a micro, small or medium enterprise under the MSMED Act, 2006.
-            Each request stated that if no reply were received within <strong>{PRESUMPTION_WINDOW_DAYS} days</strong>,
-            the enterprise would be presumed not to be so registered. The dates of every request are
-            recorded below. No response had been received as at {fmtDate(p.today)}, and the stated
-            period has elapsed in each case. Accordingly these vendors are treated as
-            <strong> not registered</strong> under the Act for the period stated above.
+            {counts.presumed > 0 ? (
+              <>
+                Each vendor listed in <strong>Section A</strong> was sent a written request to confirm
+                whether it is registered as a micro, small or medium enterprise under the MSMED Act, 2006.
+                Each request stated that if no reply were received within <strong>{PRESUMPTION_WINDOW_DAYS} days</strong>,
+                the enterprise would be presumed not to be so registered. The dates of every request are
+                recorded below. No response had been received as at {fmtDate(p.today)}, and the stated
+                period has elapsed in each case. Accordingly these vendors are treated as
+                <strong> not registered</strong> under the Act for the period stated above.
+              </>
+            ) : (
+              <>
+                No vendor is presumed unregistered for this period. Every vendor written to has either
+                responded, is still inside the <strong>{PRESUMPTION_WINDOW_DAYS}-day</strong> reply period
+                the request allowed, or could not be reached — and no presumption may be made in any of
+                those cases. The sections below record the position of each vendor as
+                at {fmtDate(p.today)}.
+              </>
+            )}
           </p>
         </div>
 

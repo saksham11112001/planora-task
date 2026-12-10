@@ -32,6 +32,9 @@ interface Vendor {
   nature_of_business: 'manufacturer' | 'service_provider' | 'trader' | null
   outstanding_amount: number | null
   cert_url: string | null
+  /** Supporting document for THIS half-year's balance. Per period and never
+   *  carried forward, unlike the Udyam certificate. */
+  proof_url: string | null
   is_not_msme: boolean
   declarant_name: string | null
   declared_at: string | null
@@ -121,6 +124,11 @@ export function MsmeView({ userRole, orgName }: Props) {
      working on 2026-27 is buying 2026-27 without having to think about it. */
   const [upgradeFy,     setUpgradeFy]     = useState('')
   const [loading,       setLoading]       = useState(true)
+  /* A failed vendor load used to show an EMPTY LIST and say nothing — the
+     console got the error, the user got "no vendors". For a firm with 250 of
+     them that reads as data loss, and the obvious reaction is to start adding
+     vendors back. */
+  const [loadError,     setLoadError]     = useState('')
   const [showAdd,       setShowAdd]       = useState(false)
   const [showImport,    setShowImport]    = useState(false)
   const [showCerts,     setShowCerts]     = useState(false)
@@ -305,7 +313,12 @@ export function MsmeView({ userRole, orgName }: Props) {
       if (client && client !== 'all') qs.set('client_id', client)
       const res  = await fetch(`/api/msme/vendors${qs.toString() ? `?${qs}` : ''}`)
       const data = await res.json()
-      if (res.ok) {
+      if (!res.ok) {
+        setLoadError(data?.error ?? 'Could not load your vendors. Please reload the page.')
+        return
+      }
+      setLoadError('')
+      {
         setVendors(data.vendors ?? [])
         setTotal(data.total ?? 0)
         setSlotsUsed(data.slotsUsed ?? 0)
@@ -321,6 +334,7 @@ export function MsmeView({ userRole, orgName }: Props) {
       }
     } catch (e) {
       console.error('[MsmeView] fetchVendors failed', e)
+      setLoadError('Could not reach the server. Please check your connection and reload.')
     } finally {
       if (!silent) setLoading(false)
     }
@@ -826,11 +840,14 @@ export function MsmeView({ userRole, orgName }: Props) {
     fetchVendors(true)
   }
 
-  // ── View vendor certificate ───────────────────────────────────────────────
-  async function handleViewCert(vendorId: string) {
-    setViewingCert(vendorId)
+  // ── View a document the vendor uploaded ───────────────────────────────────
+  // 'cert' is the Udyam certificate, 'proof' the supporting document for the
+  // declared balance. viewingCert keys the spinner, so it carries the kind
+  // too — otherwise opening the proof would spin the certificate's button.
+  async function handleViewCert(vendorId: string, doc: 'cert' | 'proof' = 'cert') {
+    setViewingCert(doc === 'proof' ? `${vendorId}:proof` : vendorId)
     try {
-      const res  = await fetch(`/api/msme/vendors/${vendorId}/cert`)
+      const res  = await fetch(`/api/msme/vendors/${vendorId}/cert?doc=${doc}`)
       const data = await res.json()
       if (!res.ok || !data.url) { showToast(data.error ?? 'Could not load document', 'error'); return }
       window.open(data.url, '_blank', 'noopener')
@@ -1089,6 +1106,14 @@ export function MsmeView({ userRole, orgName }: Props) {
         if (res.ok) {
           const d = await res.json()
           if (Array.isArray(d.logs)) logs = d.logs
+          // The endpoint reports an incomplete read; nothing was reading it.
+          // This pack is the evidence that the firm asked — who, at what
+          // address, on which dates — so a missing send date is a hole in the
+          // document it exists to produce. Said out loud rather than built
+          // over quietly.
+          if (d.truncated) {
+            showToast('Some send dates could not be loaded — the pack may be incomplete', 'error')
+          }
         }
       } catch { /* falls back to the declaration's own last_emailed_at below */ }
 
@@ -1147,6 +1172,9 @@ export function MsmeView({ userRole, orgName }: Props) {
         if (logsRes.ok) {
           const d = await logsRes.json()
           if (Array.isArray(d.logs)) logs = d.logs
+          if (d.truncated) {
+            showToast('Some email history could not be loaded — this export is incomplete', 'error')
+          }
         }
       } catch { /* best-effort */ }
 
@@ -1686,12 +1714,40 @@ export function MsmeView({ userRole, orgName }: Props) {
         />
       </div>
 
+      {/* The load failed. Shown ABOVE the table rather than instead of it,
+          because a silent refresh can fail while a perfectly good list is
+          still on screen — replacing it would throw away data the firm can
+          still read. What must not happen is the empty state appearing as if
+          the firm had no vendors. */}
+      {loadError && (
+        <div style={{
+          background: 'rgba(220,38,38,0.08)', border: '1px solid rgba(220,38,38,0.3)',
+          borderRadius: 10, padding: '11px 14px', marginBottom: 12,
+          display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap',
+        }}>
+          <span style={{ fontSize: 13, fontWeight: 600, color: 'rgb(185,28,28)' }}>{loadError}</span>
+          <button
+            onClick={() => fetchVendors()}
+            style={{
+              marginLeft: 'auto', background: 'transparent', cursor: 'pointer',
+              border: '1px solid rgba(220,38,38,0.4)', borderRadius: 7,
+              padding: '5px 12px', fontSize: 12, fontWeight: 700, color: 'rgb(185,28,28)',
+            }}
+          >Try again</button>
+        </div>
+      )}
+
       {/* ── Main layout ── */}
       <div style={{ display: 'flex', gap: 20, alignItems: 'flex-start' }}>
         {/* Table — shrinks when detail panel is open to avoid overlap */}
         <div style={{ flex: 1, minWidth: 0, marginRight: selected ? 320 : 0, transition: 'margin-right 0.2s' }}>
           {loading ? (
             <div style={{ color: '#64748b', textAlign: 'center', padding: 40 }}>Loading…</div>
+          ) : filtered.length === 0 && loadError ? (
+            // The banner above already explains it. The empty state here would
+            // say "add your first vendor", which is the wrong instruction for a
+            // firm whose 250 vendors simply failed to load.
+            null
           ) : filtered.length === 0 ? (
             <EmptyState search={search} onAdd={canManage ? () => setShowAdd(true) : undefined} onImport={canManage ? () => setShowImport(true) : undefined} />
           ) : (
@@ -2025,15 +2081,29 @@ export function MsmeView({ userRole, orgName }: Props) {
                     <DetailRow label="Outstanding" value={`₹${Number(selected.outstanding_amount).toLocaleString('en-IN')}`} />
                   )}
                   {selected.submitted_at && <DetailRow label="Submitted" value={new Date(selected.submitted_at).toLocaleDateString('en-IN')} />}
-                  {selected.cert_url && (
-                    <button
-                      onClick={() => handleViewCert(selected.id)}
-                      disabled={viewingCert === selected.id}
-                      style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 8, background: `${ACCENT}12`, border: `1px solid ${ACCENT}40`, borderRadius: 6, padding: '6px 12px', color: ACCENT, fontSize: 12, fontWeight: 600, cursor: 'pointer' }}
-                    >
-                      {viewingCert === selected.id ? '⏳ Opening…' : '📄 View Certificate'}
-                    </button>
-                  )}
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
+                    {selected.cert_url && (
+                      <button
+                        onClick={() => handleViewCert(selected.id)}
+                        disabled={viewingCert === selected.id}
+                        style={{ display: 'flex', alignItems: 'center', gap: 6, background: `${ACCENT}12`, border: `1px solid ${ACCENT}40`, borderRadius: 6, padding: '6px 12px', color: ACCENT, fontSize: 12, fontWeight: 600, cursor: 'pointer' }}
+                      >
+                        {viewingCert === selected.id ? '⏳ Opening…' : '📄 View Certificate'}
+                      </button>
+                    )}
+                    {/* The evidence behind the outstanding figure that goes on
+                        the return. Vendors have always been able to upload it;
+                        until now nothing displayed it, so every one sat unread. */}
+                    {selected.proof_url && (
+                      <button
+                        onClick={() => handleViewCert(selected.id, 'proof')}
+                        disabled={viewingCert === `${selected.id}:proof`}
+                        style={{ display: 'flex', alignItems: 'center', gap: 6, background: `${ACCENT}0a`, border: `1px solid ${ACCENT}33`, borderRadius: 6, padding: '6px 12px', color: ACCENT, fontSize: 12, fontWeight: 600, cursor: 'pointer' }}
+                      >
+                        {viewingCert === `${selected.id}:proof` ? '⏳ Opening…' : '🧾 View Balance Proof'}
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
 

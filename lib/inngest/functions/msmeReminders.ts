@@ -166,17 +166,21 @@ export const msmeReminders = inngest.createFunction(
     // Which of these vendors declared in an earlier cycle — drives the email's
     // "your details are already on file" framing. One query for the batch.
     const previous = await step.run('fetch-previous-declarations', async () => {
-      // Grouped by period: the carry-forward lookup is "latest declaration
-      // before THIS period", which differs per period in the batch.
-      const byPeriod = new Map<string, string[]>()
+      // Grouped by ORG AND PERIOD. The carry-forward lookup is "latest
+      // declaration before THIS period", which differs per period in the
+      // batch — and this job runs across every firm at once, so the org has
+      // to be part of the key or one firm's ids would be looked up under
+      // another firm's scope.
+      const byScope = new Map<string, { orgId: string; periodEnd: string; ids: string[] }>()
       for (const v of vendors) {
-        const list = byPeriod.get(v.period_end) ?? []
-        list.push(v.id)
-        byPeriod.set(v.period_end, list)
+        const key = `${v.org_id}__${v.period_end}`
+        const group = byScope.get(key) ?? { orgId: v.org_id, periodEnd: v.period_end, ids: [] }
+        group.ids.push(v.id)
+        byScope.set(key, group)
       }
       const out: Record<string, boolean> = {}
-      for (const [periodEnd, ids] of byPeriod) {
-        const map = await getPreviousDeclarations(admin, ids, periodEnd)
+      for (const { orgId, periodEnd, ids } of byScope.values()) {
+        const map = await getPreviousDeclarations(admin, orgId, ids, periodEnd)
         for (const [vendorId, decl] of map) {
           if (decl.submitted_at) out[`${vendorId}__${periodEnd}`] = true
         }
@@ -233,6 +237,17 @@ export const msmeReminders = inngest.createFunction(
         }
         const { token } = await tokenRes.json()
         const formUrl = `${APP_URL}/msme/form/${token}`
+        // Every automated chase carries an opt-out, same as the first email.
+        //
+        // This was missing, and only here. sendMsmeVendorEmail takes the URL
+        // as optional and the template drops the whole block when it is
+        // absent, so reminders 2 through 5 went out with no way to opt out —
+        // the four unsolicited mails that most need one. The firm's own
+        // deliverability pays for that: a vendor with no Unsubscribe link
+        // presses "report spam" instead, and that verdict is passed back
+        // against the sending domain, where it follows every other vendor
+        // mail the firm sends.
+        const unsubscribeUrl = `${APP_URL}/api/msme/unsubscribe/${token}`
         const contactPerson = contactMap[vendor.org_id] ?? null
 
         try {
@@ -241,6 +256,7 @@ export const msmeReminders = inngest.createFunction(
             vendorName:   vendor.vendor_name,
             orgName,
             formUrl,
+            unsubscribeUrl,
             attemptNo,
             totalEmails:  maxEmails,
             cc:           ccMap[vendor.org_id],
@@ -254,13 +270,30 @@ export const msmeReminders = inngest.createFunction(
           if (sendErr) { console.error('[msme-reminders] send failed', vendor.id, sendErr); return false }
 
           const sentAt = new Date().toISOString()
-          // This period's chase counter.
-          await admin.from('msme_declarations').update({
+          // THIS PERIOD'S CHASE COUNTER, FIRST AND DELIBERATELY SO.
+          //
+          // It is what stops this job sending the same reminder again: the
+          // query at the top selects on email_count and last_emailed_at, so a
+          // row left unwritten qualifies again tomorrow, and the night after,
+          // for as long as the write keeps failing. Ordering it ahead of the
+          // other two means a failure there cannot cost the vendor a repeat.
+          const { error: declErr } = await admin.from('msme_declarations').update({
             email_count: attemptNo, last_emailed_at: sentAt,
           }).eq('id', vendor.declaration_id)
-          // The vendor row's lifetime slot ledger: incremented, never set to a
-          // per-period value and never reset, because every slot gate counts
-          // rows where email_count > 0.
+          if (declErr) {
+            // Named for what it will actually do, because the vendor is the
+            // one who finds out otherwise.
+            console.error(
+              '[msme-reminders] chase counter NOT written for vendor', vendor.id,
+              'period', vendor.period_end,
+              '\u2014 this reminder will be sent again on the next run:', declErr.message,
+            )
+          }
+          // The vendor row's LIFETIME chase total: incremented, never set to a
+          // per-period value and never reset. Slots are counted from
+          // declarations per financial year (lib/msme/slots.ts), not from
+          // this, but it is what tells a never-contacted vendor from a chased
+          // one and what the list shows as the all-time figure.
           await admin.from('msme_vendors').update({
             email_count: vendor.lifetime_count + 1, last_emailed_at: sentAt,
           }).eq('id', vendor.id)
