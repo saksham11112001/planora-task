@@ -1095,6 +1095,14 @@ export function MsmeView({ userRole, orgName }: Props) {
         if (res.ok) {
           const d = await res.json()
           if (Array.isArray(d.logs)) logs = d.logs
+          // The endpoint reports an incomplete read; nothing was reading it.
+          // This pack is the evidence that the firm asked — who, at what
+          // address, on which dates — so a missing send date is a hole in the
+          // document it exists to produce. Said out loud rather than built
+          // over quietly.
+          if (d.truncated) {
+            showToast('Some send dates could not be loaded — the pack may be incomplete', 'error')
+          }
         }
       } catch { /* falls back to the declaration's own last_emailed_at below */ }
 
@@ -1153,6 +1161,9 @@ export function MsmeView({ userRole, orgName }: Props) {
         if (logsRes.ok) {
           const d = await logsRes.json()
           if (Array.isArray(d.logs)) logs = d.logs
+          if (d.truncated) {
+            showToast('Some email history could not be loaded — this export is incomplete', 'error')
+          }
         }
       } catch { /* best-effort */ }
 

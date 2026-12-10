@@ -33,6 +33,13 @@ export async function GET(req: NextRequest) {
     .order('sent_at', { ascending: true })
     .order('id', { ascending: true })
     .range(from, to),
+    // Well past the 5,000 default. This is an audit trail, and the two things
+    // built from it — the non-response presumption pack and the full export —
+    // are documents whose entire value is being complete. A pack_500 firm
+    // sending the full five chases across both half-years reaches 5,000 rows
+    // exactly, so the default was not a theoretical ceiling for the firms most
+    // likely to be asked for the evidence.
+    { maxRows: 50_000 },
   )
 
   if (error) {
