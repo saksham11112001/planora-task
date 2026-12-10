@@ -22,6 +22,7 @@ import { reEngagementHtml, reEngagementSubject } from './templates/reEngagementE
 import { onboardingNudgeHtml, onboardingNudgeSubject } from './templates/onboardingNudgeEmail'
 import { upgradePushHtml, upgradePushSubject } from './templates/upgradePushEmail'
 import { msmeVendorEmailHtml, msmeVendorEmailText, msmeVendorEmailSubject } from './templates/msmeVendorEmail'
+import { unsubscribeHeaders }        from './unsubscribeHeaders'
 import { superAdminEmails }      from '@/lib/utils/superAdmin'
 
 const APP_URL = process.env.NEXT_PUBLIC_APP_URL ?? 'https://upfloat.co'
@@ -337,6 +338,18 @@ export async function sendMsmeVendorEmail(p: {
     subject: msmeVendorEmailSubject(p),
     html:    msmeVendorEmailHtml(p),
     text:    msmeVendorEmailText(p),
+    // One-click unsubscribe, so the provider shows its own Unsubscribe button
+    // beside the sender name. This mail is the one place in the product that
+    // needs it: it goes to the CUSTOMER'S VENDORS, who never signed up to
+    // anything, four or five times, about a form they did not ask for. The
+    // recipient's alternative is "report spam", and that verdict lands on the
+    // sending domain, where it follows every other firm's vendor mail too.
+    //
+    // brevoSend merges these over its defaults, which is how the partner
+    // invite already sets a List-Unsubscribe. Precedence stays 'normal':
+    // 'bulk' is the value that produces the iPhone Mail "mailing list" badge
+    // the note in resend.ts is about, and nothing here sets it.
+    headers: unsubscribeHeaders(p.unsubscribeUrl),
   })
 }
 
