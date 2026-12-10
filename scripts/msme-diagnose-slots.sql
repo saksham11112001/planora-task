@@ -81,9 +81,11 @@ order by 2;
 -- sources lib/msme/slots.ts uses. "slots_used / vendor_limit" is what the
 -- firm sees on screen when it selects a period in that year.
 --
--- Entitlement here comes from PAYMENTS, so a pack granted by hand straight
--- into the config shows as 'free allowance' below even though the firm holds
--- it. Section 2 is the check for that — compare the two if a year looks wrong.
+-- Entitlement here comes from PAYMENTS. That makes this the right query for
+-- "what will the backfill rebuild?", and the WRONG one for "did my fix
+-- work?" — the app enforces the CONFIG, and sections 6 and 7 write the
+-- config without touching payments. Run section 9 after any remediation; a
+-- year granted by hand shows as 'free allowance' here for ever.
 --
 -- The reported bug looks like this before the fix:
 --     2025-26   pack_250   66 / 250
@@ -360,3 +362,56 @@ select
 from scored
 where slots_used > vendor_limit
 order by over_by desc, name, financial_year;
+
+
+-- ===========================================================================
+-- 9. What the app ACTUALLY enforces, for one firm
+-- ===========================================================================
+-- Read-only. This is the check to run after section 6 or 7, and the one to
+-- trust when the two disagree.
+--
+-- Section 4 reconstructs entitlement from payment history, which answers a
+-- different question: what the backfill would rebuild. The application reads
+-- org_feature_settings.config, so that is what this reads. A year granted by
+-- hand exists here and nowhere else.
+--
+-- Same shape as lib/msme/slots.ts: the year's pack from config -> 'years',
+-- plus add-on slots, against distinct vendors emailed in the year's two
+-- half-years. These are the numbers that appear on screen.
+--
+-- Replace the firm name.
+
+with spans as (
+  select
+    o.id                                                            as org_id,
+    o.name,
+    g.y::text || '-' || lpad(((g.y + 1) % 100)::text, 2, '0')       as financial_year,
+    make_date(g.y, 9, 30)                                           as h1,
+    make_date(g.y + 1, 3, 31)                                       as h2
+  from organisations o
+  cross join generate_series(
+    extract(year from now() at time zone 'Asia/Kolkata')::int - 2,
+    extract(year from now() at time zone 'Asia/Kolkata')::int + 1
+  ) as g(y)
+  where o.name ilike '%FIRM NAME%'
+)
+select
+  s.name,
+  s.financial_year,
+  coalesce(pack.config -> 'years' -> s.financial_year ->> 'tier', 'free')           as tier,
+  coalesce((pack.config -> 'years' -> s.financial_year ->> 'vendor_limit')::int, 5)
+    + coalesce((addon.config ->> 'extra_slots')::int, 0)                            as vendor_limit,
+  (
+    select count(distinct d.vendor_id)
+    from msme_declarations d
+    where d.org_id      = s.org_id
+      and d.period_end in (s.h1, s.h2)
+      and d.email_count >= 1
+  )                                                                                 as slots_used,
+  pack.config -> 'years' -> s.financial_year ->> 'paid_at'                          as granted_at
+from spans s
+left join org_feature_settings pack
+  on pack.org_id = s.org_id and pack.feature_key = 'msme_pack'
+left join org_feature_settings addon
+  on addon.org_id = s.org_id and addon.feature_key = 'msme_addon_slots'
+order by s.name, s.financial_year;
