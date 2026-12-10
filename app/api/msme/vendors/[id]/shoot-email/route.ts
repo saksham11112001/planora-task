@@ -68,7 +68,7 @@ export async function POST(
   // Did they declare in an earlier cycle? Drives the email's "we already have
   // your details" framing.
   const previous = declaration
-    ? await getPreviousDeclaration(admin, id, periodEnd)
+    ? await getPreviousDeclaration(admin, mb.org_id, id, periodEnd)
     : null
 
   // ── Eligibility ───────────────────────────────────────────────────────────

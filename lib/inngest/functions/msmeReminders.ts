@@ -166,17 +166,21 @@ export const msmeReminders = inngest.createFunction(
     // Which of these vendors declared in an earlier cycle — drives the email's
     // "your details are already on file" framing. One query for the batch.
     const previous = await step.run('fetch-previous-declarations', async () => {
-      // Grouped by period: the carry-forward lookup is "latest declaration
-      // before THIS period", which differs per period in the batch.
-      const byPeriod = new Map<string, string[]>()
+      // Grouped by ORG AND PERIOD. The carry-forward lookup is "latest
+      // declaration before THIS period", which differs per period in the
+      // batch — and this job runs across every firm at once, so the org has
+      // to be part of the key or one firm's ids would be looked up under
+      // another firm's scope.
+      const byScope = new Map<string, { orgId: string; periodEnd: string; ids: string[] }>()
       for (const v of vendors) {
-        const list = byPeriod.get(v.period_end) ?? []
-        list.push(v.id)
-        byPeriod.set(v.period_end, list)
+        const key = `${v.org_id}__${v.period_end}`
+        const group = byScope.get(key) ?? { orgId: v.org_id, periodEnd: v.period_end, ids: [] }
+        group.ids.push(v.id)
+        byScope.set(key, group)
       }
       const out: Record<string, boolean> = {}
-      for (const [periodEnd, ids] of byPeriod) {
-        const map = await getPreviousDeclarations(admin, ids, periodEnd)
+      for (const { orgId, periodEnd, ids } of byScope.values()) {
+        const map = await getPreviousDeclarations(admin, orgId, ids, periodEnd)
         for (const [vendorId, decl] of map) {
           if (decl.submitted_at) out[`${vendorId}__${periodEnd}`] = true
         }

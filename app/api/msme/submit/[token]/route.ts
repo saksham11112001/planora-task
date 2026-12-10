@@ -67,7 +67,7 @@ export async function GET(
   // itself from the vendor's previous declaration.
   const declaration =
     (await ensureDeclaration(admin, { orgId: tokenRow.org_id, vendorId: vendor.id, periodEnd }))
-    ?? (await getDeclaration(admin, vendor.id, periodEnd))
+    ?? (await getDeclaration(admin, tokenRow.org_id, vendor.id, periodEnd))
 
   // Fall back to the vendor row when the declarations table is unavailable,
   // so the form still works if the code is deployed before the migration runs.
@@ -78,7 +78,7 @@ export async function GET(
   // ₹50,000 as on 31 Mar 2026"). Deliberately not pre-filled into the input:
   // the balance is the one thing that must be re-stated, not confirmed.
   const prev = declaration
-    ? await getPreviousDeclaration(admin, vendor.id, periodEnd)
+    ? await getPreviousDeclaration(admin, tokenRow.org_id, vendor.id, periodEnd)
     : null
 
   return NextResponse.json({

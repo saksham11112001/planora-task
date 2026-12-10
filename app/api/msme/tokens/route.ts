@@ -41,7 +41,7 @@ export async function POST(req: NextRequest) {
   // Only mint tokens while THIS period's declaration is still outstanding.
   // Checking the vendor row instead would refuse to chase a vendor for March
   // because they answered for September.
-  const declaration = await getDeclaration(admin, vendor_id, periodEnd)
+  const declaration = await getDeclaration(admin, vendor.org_id, vendor_id, periodEnd)
   if (!declaration) {
     return NextResponse.json({ error: 'No declaration is open for this period' }, { status: 422 })
   }

@@ -112,7 +112,7 @@ export async function POST(req: NextRequest) {
   // 500-vendor batch and would not finish inside the request.
   const [declarations, previous] = await Promise.all([
     ensureDeclarations(admin, { orgId: mb.org_id, vendorIds: vendors.map(v => v.id), periodEnd }),
-    getPreviousDeclarations(admin, vendors.map(v => v.id), periodEnd),
+    getPreviousDeclarations(admin, mb.org_id, vendors.map(v => v.id), periodEnd),
   ])
 
   // One shared rule for eligibility, with the slot budget drawn down in order.
