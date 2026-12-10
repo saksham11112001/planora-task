@@ -72,7 +72,7 @@ export async function GET(req: NextRequest) {
   // truncates at 1000 without saying so. A short read here does not just
   // shorten a list — it understates a section 43B(h) disallowance and drops
   // suppliers out of a statutory return, silently.
-  const { data: vendors, error: vendorErr } = await fetchAllRows<{
+  const { data: vendors, error: vendorErr, truncated: vendorsTruncated } = await fetchAllRows<{
     id: string; vendor_name: string; client_id: string | null
     pan: string | null; gstin: string | null
   }>((from, to) => {
@@ -91,6 +91,15 @@ export async function GET(req: NextRequest) {
       { status: 500 },
     )
   }
+  // Truncation was read off and thrown away. The comment above this read
+  // already says why that cannot stand — a short read understates a statutory
+  // figure rather than shortening a list — so it has to refuse, not round down.
+  if (vendorsTruncated) {
+    console.error('[msme/reports] vendor read hit the row ceiling for org', mb.org_id)
+    return NextResponse.json({
+      error: 'Too many vendors to build this report in one go. Please contact support.',
+    }, { status: 503 })
+  }
 
   const vendorIds = (vendors ?? []).map(v => v.id)
   if (vendorIds.length === 0) {
@@ -99,6 +108,11 @@ export async function GET(req: NextRequest) {
 
   // ── This period's declarations ──────────────────────────────────────────
   const decls = await readDeclarations(admin, mb.org_id, vendorIds, periodEnd)
+  if (!decls) {
+    return NextResponse.json({
+      error: 'Could not read this period\u2019s declarations, so no figures were produced. Please try again.',
+    }, { status: 503 })
+  }
 
   // ── Udyam watch needs nothing else ──────────────────────────────────────
   if (type === 'udyam') {
@@ -120,6 +134,11 @@ export async function GET(req: NextRequest) {
   if (type === 'compare') {
     const prevEnd   = previousPeriod(periodEnd).periodEnd
     const prevDecls = await readDeclarations(admin, mb.org_id, vendorIds, prevEnd)
+    if (!prevDecls) {
+      return NextResponse.json({
+        error: 'Could not read the previous period\u2019s declarations, so no comparison was produced. Please try again.',
+      }, { status: 503 })
+    }
 
     const side = (d: DeclRow | undefined): PeriodSide => ({
       status:            (d?.status ?? 'none') as PeriodSide['status'],
@@ -145,9 +164,17 @@ export async function GET(req: NextRequest) {
   //
   // Read in full, not capped: an understated ledger produces an understated
   // disallowance, which is the one error that matters most here.
+  //
+  // A FAILED OR SHORT READ REFUSES THE REPORT. This read is the one that
+  // decides the disallowance, and both outcomes were being discarded: an
+  // errored chunk came back as an empty array, so a hundred vendors silently
+  // lost their ledgers and fell back to the figure the vendor had declared —
+  // or to nothing. The report still rendered, still looked complete, and
+  // still carried a total a CA would file. There is no safe way to show a
+  // partial 43B(h) number, so there is no partial number shown.
   const invoicesByVendor = new Map<string, InvoiceInput[]>()
   for (const part of chunk(vendorIds)) {
-    const { data } = await fetchAllRows<{
+    const { data, error: invErr, truncated: invTruncated } = await fetchAllRows<{
       vendor_id: string; invoice_no: string | null; invoice_date: string
       amount: number; paid_amount: number; payment_date: string | null
       agreement_days: number | null
@@ -161,6 +188,17 @@ export async function GET(req: NextRequest) {
       .range(from, to),
       { maxRows: 50_000 },
     )
+    if (invErr || invTruncated) {
+      console.error(
+        '[msme/reports] invoice ledger read incomplete for org', mb.org_id,
+        invErr ? (invErr as { message?: string }).message : 'row ceiling hit',
+      )
+      return NextResponse.json({
+        error: invErr
+          ? 'Could not read the invoice ledger, so no figures were produced. Please try again.'
+          : 'The invoice ledger is too large to total in one go. Please contact support.',
+      }, { status: 503 })
+    }
     for (const row of data) {
       const list = invoicesByVendor.get(row.vendor_id) ?? []
       list.push({
@@ -255,14 +293,20 @@ async function readDeclarations(
   orgId: string,
   vendorIds: string[],
   periodEnd: string,
-): Promise<Map<string, DeclRow>> {
+// Returns null when ANY chunk failed. The caller must refuse the report
+// rather than carry on, because a missing declaration is not distinguishable
+// from a vendor who never answered: a failed chunk silently turns submitted
+// vendors into 'pending' ones, which drops them straight out of the Form
+// MSME-1 schedule and empties their category in the exposure figures. The
+// report renders, looks whole, and is wrong in the direction nobody checks.
+): Promise<Map<string, DeclRow> | null> {
   const out = new Map<string, DeclRow>()
   // Chunked so a few hundred vendor ids cannot build a query string long
   // enough to come back 414 — which reads as "no rows" to code that only
   // checks `data`. Each chunk returns at most one row per vendor, so it stays
   // well inside the 1000-row cap.
   for (const part of chunk(vendorIds)) {
-    const { data } = await admin
+    const { data, error } = await admin
       .from('msme_declarations')
       .select('vendor_id, status, is_not_msme, msme_category, nature_of_business, outstanding_amount, pan, udyam_registered_on, due_from_date, delay_reason')
       // org_id as well as the vendor ids. The ids are already org-scoped, so
@@ -272,6 +316,10 @@ async function readDeclarations(
       .eq('org_id', orgId)
       .eq('period_end', periodEnd)
       .in('vendor_id', part)
+    if (error) {
+      console.error('[msme/reports] declaration read failed for org', orgId, error.message)
+      return null
+    }
     for (const d of (data as DeclRow[] | null) ?? []) out.set(d.vendor_id, d)
   }
   return out

@@ -34,12 +34,14 @@ export type ExclusionReason =
   | 'medium_enterprise'  // outside the return by statute
   | 'not_msme'           // declared not registered
   | 'no_declaration'     // never answered — see the presumption pack
+  | 'no_category'        // answered, but did not say micro / small / medium
   | 'nil_balance'        // nothing outstanding to report
 
 export const EXCLUSION_TEXT: Record<ExclusionReason, string> = {
   medium_enterprise: 'Medium enterprise — outside the scope of Form MSME-1',
   not_msme:          'Declared not registered under the MSMED Act',
   no_declaration:    'No declaration received for this period',
+  no_category:       'Declared MSME but did not state micro / small / medium',
   nil_balance:       'Nil outstanding balance',
 }
 
@@ -114,9 +116,18 @@ export function buildForm1(declarations: Form1Input[]): Form1Schedule {
       continue
     }
     if (d.category !== 'micro' && d.category !== 'small') {
-      // Answered, but without a category. Not reportable, and not the same as
-      // never answering.
-      excluded.push({ vendorName: d.vendorName, reason: 'no_declaration', outstanding: d.outstanding })
+      // Answered, but without a category: registered under the MSMED Act and
+      // never said which class. Not reportable either way, because the return
+      // covers micro and small only and nothing here says which this is.
+      //
+      // Reported under its OWN reason. It used to share 'no_declaration',
+      // which told the firm "No declaration received for this period" about a
+      // vendor who had in fact replied — so the obvious next step was to chase
+      // them again for a declaration they had already sent, when what is
+      // actually needed is the one missing field. The presumption pack is
+      // unaffected — it keys on status, so it has always read this vendor as
+      // having responded — which is exactly why the two disagreed on screen.
+      excluded.push({ vendorName: d.vendorName, reason: 'no_category', outstanding: d.outstanding })
       continue
     }
     const amount = d.outstanding ?? 0

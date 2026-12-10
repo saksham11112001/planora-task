@@ -191,3 +191,53 @@ test('every skip reason has readable text for the report', () => {
     assert.ok(SKIP_REASON_TEXT[k as keyof typeof SKIP_REASON_TEXT].length > 10)
   }
 })
+
+/* ── the "a payment date means settled in full" invariant ────────────────── */
+
+test('a part payment carrying a settlement date is refused, not silently zeroed', () => {
+  // section43b's outstandingOn() reads a payment date on or before the
+  // assessment date as a nil balance and never consults paidAmount. Letting
+  // this row through made a real 30,000 balance disappear from the MSME-1
+  // schedule and from the 43B(h) disallowance.
+  const r = matchLedger(
+    [row({ amount: 50000, paidAmount: 20000, paymentDate: '2026-07-01' })],
+    VENDORS,
+  )
+  assert.equal(r.matched.length, 0)
+  assert.equal(r.skipped[0].reason, 'part_paid_with_date')
+})
+
+test('a full payment with a settlement date is the normal case and imports', () => {
+  const r = matchLedger(
+    [row({ amount: 50000, paidAmount: 50000, paymentDate: '2026-07-01' })],
+    VENDORS,
+  )
+  assert.equal(r.matched.length, 1)
+  assert.equal(r.matched[0].paymentDate, '2026-07-01')
+})
+
+test('a blank or zero paid column beside a settlement date still imports', () => {
+  // The ordinary shape of a sheet with no paid-amount column at all. It agrees
+  // with the invariant — the date says settled — so refusing it would reject
+  // most real ledgers.
+  for (const paid of [null, undefined, 0]) {
+    const r = matchLedger(
+      [row({ amount: 50000, paidAmount: paid as number | null, paymentDate: '2026-07-01' })],
+      VENDORS,
+    )
+    assert.equal(r.matched.length, 1, `failed for paidAmount=${String(paid)}`)
+  }
+})
+
+test('a part payment with NO settlement date is untouched — the open case', () => {
+  const r = matchLedger(
+    [row({ amount: 50000, paidAmount: 20000, paymentDate: null })],
+    VENDORS,
+  )
+  assert.equal(r.matched.length, 1)
+  assert.equal(r.matched[0].paidAmount, 20000)
+})
+
+test('every skip reason has text a firm can act on', () => {
+  assert.ok(SKIP_REASON_TEXT.part_paid_with_date.length > 0)
+})

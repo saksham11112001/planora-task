@@ -111,6 +111,7 @@ export type SkipReason =
   | 'ambiguous_name'
   | 'invalid_date'
   | 'invalid_amount'
+  | 'part_paid_with_date'  // a settlement date AND an unpaid remainder
 
 export interface MatchedRow {
   rowNo:       number
@@ -239,9 +240,28 @@ export function matchLedger(rows: LedgerRow[], vendors: VendorRef[]): LedgerMatc
       result.skipped.push({ rowNo: row.rowNo, partyName, reason: 'invalid_amount' })
       continue
     }
+    // A PAYMENT DATE MEANS SETTLED IN FULL. That is the invariant the whole
+    // exposure calculation rests on: section43b's outstandingOn() reads a
+    // payment date on or before the assessment date as a nil balance and never
+    // looks at paidAmount.
+    //
+    // Nothing used to hold the sheet to it. A row saying amount 100,000, paid
+    // 40,000, settled on 1 May was taken at its word and then read as fully
+    // settled — so a real 60,000 balance vanished from the Form MSME-1
+    // schedule and from the 43B(h) disallowance, in the understating
+    // direction, on the firm's own figures.
+    //
+    // Only an explicit part payment is caught: a zero or blank paid column
+    // alongside a payment date is the ordinary shape of a sheet that simply
+    // has no paid-amount column, and that agrees with the invariant.
+    const paidRaw = numOrNull(row.paidAmount)
+    if (paymentDate && paidRaw !== null && paidRaw > 0 && paidRaw < amount) {
+      result.skipped.push({ rowNo: row.rowNo, partyName, reason: 'part_paid_with_date' })
+      continue
+    }
     // Clamped to the invoice: a ledger that shows more settled than billed is
     // a data error, and carrying it through would produce a negative balance.
-    const paidAmount = Math.min(Math.max(0, numOrNull(row.paidAmount) ?? 0), amount)
+    const paidAmount = Math.min(Math.max(0, paidRaw ?? 0), amount)
 
     // Null means NO written agreement, which section 15 reads as 15 days. It
     // must stay null rather than becoming 0, which would read as "due the same
@@ -262,6 +282,8 @@ export function matchLedger(rows: LedgerRow[], vendors: VendorRef[]): LedgerMatc
 }
 
 export const SKIP_REASON_TEXT: Record<SkipReason, string> = {
+  part_paid_with_date:
+    'Has a settlement date but is only part paid \u2014 clear the payment date to keep the unpaid balance, or set the paid amount to the full invoice',
   no_party_name:  'No party name or GSTIN in this row',
   no_match:       'No tracked vendor matches this party — add the vendor first',
   ambiguous_name: 'More than one tracked vendor has this name — assign it by hand',
