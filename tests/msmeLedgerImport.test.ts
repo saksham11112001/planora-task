@@ -241,3 +241,19 @@ test('a part payment with NO settlement date is untouched — the open case', ()
 test('every skip reason has text a firm can act on', () => {
   assert.ok(SKIP_REASON_TEXT.part_paid_with_date.length > 0)
 })
+
+test('an invoice amount large enough to break the totals is skipped', () => {
+  // money() overflows to Infinity on value * 100, and JSON.stringify writes
+  // Infinity as null — so one cell would empty the exposure figures for the
+  // whole book.
+  const r = matchLedger([row({ amount: 1e308 })], VENDORS)
+  assert.equal(r.matched.length, 0)
+  assert.equal(r.skipped[0].reason, 'invalid_amount')
+})
+
+test('ordinary invoice amounts still import', () => {
+  for (const amt of [0, 1, 125000, 50000000]) {
+    const r = matchLedger([row({ amount: amt })], VENDORS)
+    assert.equal(r.matched.length, 1, `rejected ${amt}`)
+  }
+})

@@ -139,6 +139,8 @@ export interface LedgerMatchResult {
   skipped: SkippedRow[]
 }
 
+import { MAX_OUTSTANDING_AMOUNT } from './declarationInput.ts'
+
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/
 
 /**
@@ -236,7 +238,15 @@ export function matchLedger(rows: LedgerRow[], vendors: VendorRef[]): LedgerMatc
     }
 
     const amount = numOrNull(row.amount)
-    if (amount === null || amount < 0) {
+    // Bounded at the top as well as the bottom. An invoice amount reaches
+    // section43b's money(), which rounds with `value * 100` and overflows to
+    // Infinity well before Number does; Infinity then propagates into the
+    // exposure totals and JSON.stringify emits it as null, so one bad
+    // spreadsheet cell empties the figures for every other invoice in the
+    // book. Same failure as a declared balance, through a different door —
+    // see MAX_OUTSTANDING_AMOUNT in declarationInput.ts for the reasoning and
+    // the bound, which no real supplier invoice comes near.
+    if (amount === null || amount < 0 || amount > MAX_OUTSTANDING_AMOUNT) {
       result.skipped.push({ rowNo: row.rowNo, partyName, reason: 'invalid_amount' })
       continue
     }
