@@ -38,6 +38,22 @@
 -- statement failed with 42P01. The CTE chain below is therefore repeated in
 -- both statements: each one has to stand alone.
 --
+-- THE ONE ASSUMPTION IT MAKES
+-- ---------------------------
+-- That the year a firm PAID in is the year it was buying. True for most
+-- purchases and the only thing the data can tell us — msme_pack_payments has
+-- no year column, because until now there was no such thing as buying a year.
+--
+-- It is wrong for a purchase made in January, February or March. Under the
+-- old rolling term, paying in February bought twelve months running well into
+-- the next financial year, and a firm doing that was usually buying the year
+-- about to start. Those land one year early here.
+--
+-- They are easy to spot and easy to move: scripts/msme-diagnose-slots.sql
+-- section 1 prints fy_start beside each payment, and section 6 moves a year.
+-- Nothing is lost either way — a misfiled year is still entitlement, just
+-- attached to the wrong twelve months.
+--
 -- WHAT IT WILL NOT DO
 -- -------------------
 --   * Overwrite a year the application has already written. Existing entries

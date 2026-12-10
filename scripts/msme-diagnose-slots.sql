@@ -232,3 +232,59 @@ group by o.name;
 -- Then re-run section 4. Nothing needs redeploying — the next page load reads
 -- the config fresh.
 -- ===========================================================================
+
+
+-- ===========================================================================
+-- 7. REMEDIATION — move a year that was filed one year early
+-- ===========================================================================
+-- This section WRITES. It is commented out.
+--
+-- WHEN YOU NEED IT
+-- ----------------
+-- The migration reads the financial year off each payment's paid_at, because
+-- msme_pack_payments has no year column — until packs were sold by year there
+-- was nothing to record. So a pack paid for in January, February or March
+-- lands one year early: under the old rolling term, paying in February bought
+-- twelve months reaching well into the next financial year, and the firm was
+-- usually buying the year about to start.
+--
+-- Section 1 shows this directly. A payment dated 2025-02-xx prints
+-- fy_start = 2024, so the entitlement went to 2024-25 and the year the firm
+-- thinks it bought — 2025-26 — reads as free.
+--
+-- Check before moving: a firm genuinely active in 2024-25 may have been
+-- entitled to that year too. Section 3 answers it — if 2024-25 shows vendors
+-- emailed, the pack belongs where it is and the later year needs its own
+-- grant from section 6 instead of this move.
+--
+-- EDIT the firm name and both years. The old entry is deleted and the new one
+-- written in a single statement, so the entitlement is never in two places.
+--
+-- update org_feature_settings s
+--    set config = jsonb_set(
+--          coalesce(s.config, '{}'::jsonb),
+--          '{years}',
+--          (coalesce(s.config -> 'years', '{}'::jsonb) - '2024-25')   -- from
+--            || jsonb_build_object(
+--                 '2025-26',                                          -- to
+--                 coalesce(s.config -> 'years' -> '2024-25', '{}'::jsonb)
+--               ),
+--          true
+--        )
+--   from organisations o
+--  where o.id = s.org_id
+--    and s.feature_key = 'msme_pack'
+--    and o.name ilike '%FIRM NAME%'
+--    and s.config -> 'years' -> '2024-25' is not null;   -- no-op if absent
+--
+-- The tier, limit and paid_at carry across untouched — this moves the entry,
+-- it does not rewrite it. paid_at stays the real payment date, which is what
+-- you want: it is a record of when money changed hands, not of which year it
+-- bought.
+--
+-- The last condition makes it safe to run twice: once the entry has moved
+-- there is nothing to match, so a second run changes nothing rather than
+-- overwriting the destination with an empty object.
+--
+-- Then re-run section 4.
+-- ===========================================================================
