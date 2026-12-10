@@ -288,3 +288,75 @@ group by o.name;
 --
 -- Then re-run section 4.
 -- ===========================================================================
+
+
+-- ===========================================================================
+-- 8. SWEEP — every firm left short, across all orgs
+-- ===========================================================================
+-- Read-only. Run this once after the backfill, rather than waiting for each
+-- firm to complain.
+--
+-- Lists every (org, financial year) where more vendors were emailed than that
+-- year is entitled to. Add-on slots are included, so a firm that bought extra
+-- capacity is not reported as over when it is not.
+--
+-- READ THE tier COLUMN — it separates two very different situations:
+--
+--   tier = 'free'      No pack for that year. Usually a firm onboarded under
+--                      the old rolling term, where one grant stretched across
+--                      two financial years. Nothing was taken from them; the
+--                      grant simply maps to the year it was paid in. Decide
+--                      whether the year they worked should be granted too —
+--                      section 6 — and check section 1 first to see what they
+--                      actually bought.
+--
+--   tier = 'pack_...'  Genuinely over a pack they hold for that year. Not a
+--                      consequence of the model change. Leave it; this is the
+--                      limit doing its job.
+--
+-- Years run from 2023-24 to the one in progress.
+
+with spans as (
+  select
+    o.id                                                            as org_id,
+    o.name,
+    g.y                                                             as fy_start,
+    g.y::text || '-' || lpad(((g.y + 1) % 100)::text, 2, '0')       as financial_year,
+    make_date(g.y, 9, 30)                                           as h1,
+    make_date(g.y + 1, 3, 31)                                       as h2
+  from organisations o
+  cross join generate_series(
+    2023,
+    extract(year from now() at time zone 'Asia/Kolkata')::int
+  ) as g(y)
+),
+scored as (
+  select
+    s.name,
+    s.financial_year,
+    coalesce(pack.config -> 'years' -> s.financial_year ->> 'tier', 'free')          as tier,
+    coalesce((pack.config -> 'years' -> s.financial_year ->> 'vendor_limit')::int, 5)
+      + coalesce((addon.config ->> 'extra_slots')::int, 0)                           as vendor_limit,
+    (
+      select count(distinct d.vendor_id)
+      from msme_declarations d
+      where d.org_id      = s.org_id
+        and d.period_end in (s.h1, s.h2)
+        and d.email_count >= 1
+    )                                                                                as slots_used
+  from spans s
+  left join org_feature_settings pack
+    on pack.org_id = s.org_id and pack.feature_key = 'msme_pack'
+  left join org_feature_settings addon
+    on addon.org_id = s.org_id and addon.feature_key = 'msme_addon_slots'
+)
+select
+  name,
+  financial_year,
+  tier,
+  vendor_limit,
+  slots_used,
+  slots_used - vendor_limit as over_by
+from scored
+where slots_used > vendor_limit
+order by over_by desc, name, financial_year;
