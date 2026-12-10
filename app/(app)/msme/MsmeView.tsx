@@ -124,6 +124,11 @@ export function MsmeView({ userRole, orgName }: Props) {
      working on 2026-27 is buying 2026-27 without having to think about it. */
   const [upgradeFy,     setUpgradeFy]     = useState('')
   const [loading,       setLoading]       = useState(true)
+  /* A failed vendor load used to show an EMPTY LIST and say nothing — the
+     console got the error, the user got "no vendors". For a firm with 250 of
+     them that reads as data loss, and the obvious reaction is to start adding
+     vendors back. */
+  const [loadError,     setLoadError]     = useState('')
   const [showAdd,       setShowAdd]       = useState(false)
   const [showImport,    setShowImport]    = useState(false)
   const [showCerts,     setShowCerts]     = useState(false)
@@ -308,7 +313,12 @@ export function MsmeView({ userRole, orgName }: Props) {
       if (client && client !== 'all') qs.set('client_id', client)
       const res  = await fetch(`/api/msme/vendors${qs.toString() ? `?${qs}` : ''}`)
       const data = await res.json()
-      if (res.ok) {
+      if (!res.ok) {
+        setLoadError(data?.error ?? 'Could not load your vendors. Please reload the page.')
+        return
+      }
+      setLoadError('')
+      {
         setVendors(data.vendors ?? [])
         setTotal(data.total ?? 0)
         setSlotsUsed(data.slotsUsed ?? 0)
@@ -324,6 +334,7 @@ export function MsmeView({ userRole, orgName }: Props) {
       }
     } catch (e) {
       console.error('[MsmeView] fetchVendors failed', e)
+      setLoadError('Could not reach the server. Please check your connection and reload.')
     } finally {
       if (!silent) setLoading(false)
     }
@@ -1703,12 +1714,40 @@ export function MsmeView({ userRole, orgName }: Props) {
         />
       </div>
 
+      {/* The load failed. Shown ABOVE the table rather than instead of it,
+          because a silent refresh can fail while a perfectly good list is
+          still on screen — replacing it would throw away data the firm can
+          still read. What must not happen is the empty state appearing as if
+          the firm had no vendors. */}
+      {loadError && (
+        <div style={{
+          background: 'rgba(220,38,38,0.08)', border: '1px solid rgba(220,38,38,0.3)',
+          borderRadius: 10, padding: '11px 14px', marginBottom: 12,
+          display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap',
+        }}>
+          <span style={{ fontSize: 13, fontWeight: 600, color: 'rgb(185,28,28)' }}>{loadError}</span>
+          <button
+            onClick={() => fetchVendors()}
+            style={{
+              marginLeft: 'auto', background: 'transparent', cursor: 'pointer',
+              border: '1px solid rgba(220,38,38,0.4)', borderRadius: 7,
+              padding: '5px 12px', fontSize: 12, fontWeight: 700, color: 'rgb(185,28,28)',
+            }}
+          >Try again</button>
+        </div>
+      )}
+
       {/* ── Main layout ── */}
       <div style={{ display: 'flex', gap: 20, alignItems: 'flex-start' }}>
         {/* Table — shrinks when detail panel is open to avoid overlap */}
         <div style={{ flex: 1, minWidth: 0, marginRight: selected ? 320 : 0, transition: 'margin-right 0.2s' }}>
           {loading ? (
             <div style={{ color: '#64748b', textAlign: 'center', padding: 40 }}>Loading…</div>
+          ) : filtered.length === 0 && loadError ? (
+            // The banner above already explains it. The empty state here would
+            // say "add your first vendor", which is the wrong instruction for a
+            // firm whose 250 vendors simply failed to load.
+            null
           ) : filtered.length === 0 ? (
             <EmptyState search={search} onAdd={canManage ? () => setShowAdd(true) : undefined} onImport={canManage ? () => setShowImport(true) : undefined} />
           ) : (
@@ -2059,7 +2098,7 @@ export function MsmeView({ userRole, orgName }: Props) {
                       <button
                         onClick={() => handleViewCert(selected.id, 'proof')}
                         disabled={viewingCert === `${selected.id}:proof`}
-                        style={{ display: 'flex', alignItems: 'center', gap: 6, background: '#f1f5f9', border: '1px solid #cbd5e1', borderRadius: 6, padding: '6px 12px', color: '#475569', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}
+                        style={{ display: 'flex', alignItems: 'center', gap: 6, background: `${ACCENT}0a`, border: `1px solid ${ACCENT}33`, borderRadius: 6, padding: '6px 12px', color: ACCENT, fontSize: 12, fontWeight: 600, cursor: 'pointer' }}
                       >
                         {viewingCert === `${selected.id}:proof` ? '⏳ Opening…' : '🧾 View Balance Proof'}
                       </button>

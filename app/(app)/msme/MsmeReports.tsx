@@ -245,16 +245,29 @@ function Form1({ data, periodEnd, onSaved }: {
   const [editing, setEditing] = useState<string | null>(null)
   const [draft,   setDraft]   = useState('')
   const [saving,  setSaving]  = useState(false)
+  // A failed save used to do nothing at all: no message, editor left open, the
+  // old value still on screen. Clicking away then looked like it had saved.
+  // These are the two fields the return cannot be filed without, so a silent
+  // failure here is one a firm discovers at the MCA portal.
+  const [saveError, setSaveError] = useState<string | null>(null)
 
   async function save(vendorId: string, field: 'delay_reason' | 'due_from_date', value: string) {
-    setSaving(true)
+    setSaving(true); setSaveError(null)
     try {
       const res = await fetch('/api/msme/declarations', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ vendor_id: vendorId, period_end: periodEnd, [field]: value || null }),
       })
-      if (res.ok) { setEditing(null); onSaved() }
+      if (res.ok) { setEditing(null); onSaved(); return }
+      // The route explains itself — a malformed date, or a role without
+      // permission to edit a declaration — so show what it said.
+      const d = await res.json().catch(() => null)
+      setSaveError(d?.error ?? 'Could not save that. Please try again.')
+    } catch {
+      // Was unhandled: the throw escaped as a rejected promise while the
+      // editor sat there looking idle.
+      setSaveError('Network error — please try again.')
     } finally {
       setSaving(false)
     }
@@ -262,6 +275,16 @@ function Form1({ data, periodEnd, onSaved }: {
 
   return (
     <>
+      {saveError && (
+        <div style={{
+          background: 'rgba(220,38,38,0.08)', border: '1px solid rgba(220,38,38,0.3)',
+          borderRadius: 8, padding: '10px 12px', marginBottom: 12,
+          fontSize: 12.5, fontWeight: 600, color: '#b91c1c',
+        }}>
+          {saveError}
+        </div>
+      )}
+
       <Note>
         Form MSME-1 covers <strong>micro and small</strong> enterprises only. Medium
         enterprises are outside the return and are listed below as excluded, so their
