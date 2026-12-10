@@ -112,10 +112,10 @@ export function MsmeView({ userRole, orgName }: Props) {
      year, so a bare "66/250" would not say which year it had counted — and
      the answer changes as soon as the period selector moves. */
   const [slotYear,      setSlotYear]      = useState('')
-  /* The tier covering slotYear. Not the same question as packTier below,
-     which is the tier the account holds TODAY: a firm viewing last year's
-     period may hold a pack for that year and nothing for this one, or the
-     reverse. The upgrade modal needs the per-year answer. */
+  /* The tier covering slotYear — the single source for every plan name on
+     this page. A firm viewing last year's period may hold a pack for that
+     year and nothing for this one, or the reverse, so "which plan" is only
+     answerable once you say which year you mean. */
   const [slotYearTier,  setSlotYearTier]  = useState('free')
   /* The year a purchase is FOR. Defaults to the year on screen, so a firm
      working on 2026-27 is buying 2026-27 without having to think about it. */
@@ -126,7 +126,11 @@ export function MsmeView({ userRole, orgName }: Props) {
   const [showCerts,     setShowCerts]     = useState(false)
   const [selectedId,    setSelectedId]    = useState<string | null>(null)
   const [vendorLimit,   setVendorLimit]   = useState<number>(5)
-  const [packTier,      setPackTier]      = useState<string>('free')
+  /* Whether a PAID pack covers slotYear. Distinct from the limit: a year
+     with no pack still has the free 5, so "66/5" alone cannot say whether
+     the firm is over a pack it bought or has not bought one at all — and
+     those two need completely different words on screen. */
+  const [slotYearPaid,  setSlotYearPaid]  = useState(false)
   const [showUpgrade,   setShowUpgrade]   = useState(false)
   const [upgradeBusy,   setUpgradeBusy]   = useState<string | null>(null)
   const [shootingId,    setShootingId]    = useState<string | null>(null)
@@ -203,10 +207,16 @@ export function MsmeView({ userRole, orgName }: Props) {
      _doUpgrade exactly, so the highlighted pill is always the year that would
      actually be bought if Purchase were clicked right now. */
   const buyFyUi       = upgradeFy || slotYear || fyChoices[1]
-  const currentPack   = MSME_PACKS.find(p => p.tier === packTier)
+  /* Everything on this page is scoped to the financial year being viewed, so
+     the plan it names has to be too. This used to read the account's tier as
+     of TODAY, from /api/msme/settings, which put the header chip on a
+     different clock from the meter directly beneath it: a firm viewing
+     2025-26 with no pack for that year saw "Professional Plan" sitting above
+     "66/5 email slots used in FY 2025-26". */
+  const currentPack   = MSME_PACKS.find(p => p.tier === slotYearTier)
   const packLabel     = currentPack?.label ?? 'Free'
   const highestTier   = MSME_PACKS[MSME_PACKS.length - 1].tier
-  const canUpgrade    = packTier !== highestTier
+  const canUpgrade    = slotYearTier !== highestTier
 
   // A vendor is "unlocked" if it has already been emailed (slot consumed) OR if there are
   // still free email slots available. Locking is based on email slots, not import order.
@@ -302,6 +312,7 @@ export function MsmeView({ userRole, orgName }: Props) {
         setVendorsTotal(data.vendorsTotal ?? 0)
         if (data.packFinancialYear) setSlotYear(data.packFinancialYear)
         if (data.packTier) setSlotYearTier(data.packTier)
+        setSlotYearPaid(!!data.packIsPaid)
         if (data.vendorLimit) setVendorLimit(data.vendorLimit)
         if (data.period)  { setPeriod(data.period); setPeriodEnd(data.period.period_end) }
         if (data.periods) setPeriods(data.periods)
@@ -327,6 +338,11 @@ export function MsmeView({ userRole, orgName }: Props) {
     setPeriodEnd(next)
     setSelectedId(null)
     setCheckedIds(new Set())
+    /* Let the purchase year follow the period again. Without this, a year
+       picked in an earlier visit to the upgrade modal would stay selected
+       after the user moved to a different one — so they would be buying the
+       year they were last looking at, not the year they are looking at. */
+    setUpgradeFy('')
     fetchVendors(false, next)
   }, [periodEnd, fetchVendors])
 
@@ -349,7 +365,6 @@ export function MsmeView({ userRole, orgName }: Props) {
       fetch('/api/msme/settings')
         .then(r => r.ok ? r.json() : null)
         .then(d => {
-          if (d?.pack?.tier) setPackTier(d.pack.tier)
           /* Deliberately NOT setVendorLimit from here. /api/msme/settings
              reports the calendar year in progress; the meter on screen is
              scoped to the period being viewed. Letting both write one piece
@@ -376,7 +391,6 @@ export function MsmeView({ userRole, orgName }: Props) {
           setIntervalDays(d.schedule)
           setDraftIntervals(d.schedule)
         }
-        if (d?.pack?.tier) setPackTier(d.pack.tier)
         const cc = d?.cc_email ?? ''
         setCcEmail(cc)
         setDraftCcEmail(cc)
@@ -562,7 +576,6 @@ export function MsmeView({ userRole, orgName }: Props) {
 
     if (data.free_grant) {
       setShowUpgrade(false)
-      setPackTier(data.pack_tier)
       /* The limit just bought belongs to buyFy, which is not necessarily the
          year on screen — buying next year in March must not change this
          year's meter. Re-reading the list settles limit, slots used and year
@@ -620,7 +633,6 @@ export function MsmeView({ userRole, orgName }: Props) {
               showToast(verifyData.error ?? 'Payment verification failed', 'error')
               return
             }
-            setPackTier(data.pack_tier)
             // Same reasoning as the free-grant path above: the year paid for
             // is buyFy, and the meter belongs to the year being viewed.
             fetchVendors()
@@ -1303,22 +1315,22 @@ export function MsmeView({ userRole, orgName }: Props) {
             </h1>
             <span style={{
               fontSize: 11, fontWeight: 700, padding: '3px 10px', borderRadius: 20,
-              ...(packTier === 'free'
+              ...(slotYearTier === 'free'
                 ? { background: '#f1f5f9', color: '#64748b', border: '1px solid #e2e8f0' }
                 : { background: 'linear-gradient(135deg, #fef3c7, #fde68a)', color: '#92400e', border: '1px solid #d4af37', boxShadow: '0 1px 4px rgba(212,175,55,0.25)' }
               )
             }}>
-              {packTier !== 'free' ? `★ ${packLabel} Plan` : `${packLabel} Plan`}
+              {slotYearTier !== 'free' ? `★ ${packLabel} Plan` : `${packLabel} Plan`}
             </span>
           </div>
           <p style={{ margin: '4px 0 0', fontSize: 13, color: '#475569', fontWeight: 500 }}>
-            {slotsUsed}/{vendorLimit} email slots used{slotYear ? ` in FY ${slotYear}` : ''}
+            {slotsUsed}/{vendorLimit} email slots used{slotYear ? ` in FY ${slotYear}` : ''}{slotYear && !slotYearPaid ? ' · free allowance' : ''}
           </p>
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
           {canAdmin && (
             <button data-tour="msme-upgrade-btn" onClick={() => setShowUpgrade(true)} style={{ ...ghostBtn, borderColor: ACCENT, color: ACCENT }}>
-              {packTier === 'free' ? '↑ Upgrade Pack' : canUpgrade ? 'Buy Credits →' : `${packLabel} Plan`}
+              {slotYearTier === 'free' ? '↑ Upgrade Pack' : canUpgrade ? 'Buy Credits →' : `${packLabel} Plan`}
             </button>
           )}
           {canAdmin && (
@@ -1488,15 +1500,26 @@ export function MsmeView({ userRole, orgName }: Props) {
       {slotsUsed >= vendorLimit && (
         <div style={{ background: '#fff7ed', border: '1px solid #fed7aa', borderRadius: 10, padding: '14px 18px', marginBottom: 20, display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
           <div>
+            {/* Two different situations wear the same numbers. Over a pack
+                you bought is "upgrade"; over the free 5 because this year was
+                never bought is "buy a pack for this year" — and telling the
+                second firm its limit is reached reads as though the plan it
+                is paying for has run out. */}
             <p style={{ margin: 0, fontWeight: 700, color: '#92400e', fontSize: 14 }}>
-              📦 Email limit reached{slotYear ? ` for FY ${slotYear}` : ''} ({slotsUsed}/{vendorLimit})
+              {slotYearPaid
+                ? `📦 Email limit reached${slotYear ? ` for FY ${slotYear}` : ''} (${slotsUsed}/${vendorLimit})`
+                : `📦 No pack for FY ${slotYear} — ${slotsUsed} vendor${slotsUsed === 1 ? '' : 's'} emailed against the free allowance of ${vendorLimit}`}
             </p>
             <p style={{ margin: '2px 0 0', fontSize: 12, color: '#b45309' }}>
-              Upgrade your pack to email more vendors.
+              {slotYearPaid
+                ? 'Upgrade your pack to email more vendors.'
+                : 'Each financial year has its own slots. Buy a pack for this year to email more vendors.'}
             </p>
           </div>
-          {canAdmin && canUpgrade && (
-            <button onClick={() => setShowUpgrade(true)} style={{ ...primaryBtn, padding: '7px 16px', fontSize: 12 }}>Upgrade Pack →</button>
+          {canAdmin && (
+            <button onClick={() => setShowUpgrade(true)} style={{ ...primaryBtn, padding: '7px 16px', fontSize: 12 }}>
+              {slotYearPaid ? 'Upgrade Pack →' : `Get FY ${slotYear} pack →`}
+            </button>
           )}
         </div>
       )}
@@ -2080,9 +2103,9 @@ export function MsmeView({ userRole, orgName }: Props) {
 
       {/* ── Upgrade Pack modal ── */}
       {showUpgrade && (
-        <Modal title={packTier === 'free' ? 'MSME Vendor Packs' : 'Upgrade / Add Vendors'} onClose={() => setShowUpgrade(false)} wide>
+        <Modal title={slotYearTier === 'free' ? 'MSME Vendor Packs' : 'Upgrade / Add Vendors'} onClose={() => setShowUpgrade(false)} wide>
           <p style={{ fontSize: 13, color: '#64748b', marginBottom: 20, lineHeight: 1.6 }}>
-            {packTier === 'free'
+            {slotYearTier === 'free'
               ? 'Choose a plan that fits your vendor base. All vendors within your limit get full access — automated emails, form links, and compliance tracking.'
               : `You're on the ${packLabel} plan (${vendorLimit} vendor slots). Pick the financial year you're buying for, then choose a plan.`}
           </p>
@@ -2158,7 +2181,7 @@ export function MsmeView({ userRole, orgName }: Props) {
               // Gold luxurious style for current paid plan
               /* isCurrent already requires pack.tier === slotYearTier, and
                  the free tier is filtered out of this list, so it cannot be
-                 free here. Guarding on packTier instead would have withheld
+                 free here. Guarding on the account tier instead would have withheld
                  the badge from a firm that holds a pack for the year being
                  viewed but nothing for today. */
               const isGold = isCurrent
@@ -2237,7 +2260,7 @@ export function MsmeView({ userRole, orgName }: Props) {
                           disabled={upgradeBusy === pack.tier}
                           style={{ ...primaryBtn, marginTop: 8, padding: '6px 16px', fontSize: 12, ...(isCurrent ? { background: '#d4af37', borderColor: '#d4af37' } : {}) }}
                         >
-                          {upgradeBusy === pack.tier ? 'Redirecting…' : packTier === 'free' ? 'Purchase →' : 'Buy Credits →'}
+                          {upgradeBusy === pack.tier ? 'Redirecting…' : slotYearTier === 'free' ? 'Purchase →' : 'Buy Credits →'}
                         </button>
                       </>
                     )}
