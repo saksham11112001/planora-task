@@ -165,3 +165,70 @@ left join lateral (
 ) d on true
 where o.name ilike '%FIRM NAME%'
 group by o.name;
+
+
+-- ===========================================================================
+-- 6. REMEDIATION — grant one financial year by hand
+-- ===========================================================================
+-- This section WRITES. It is commented out. Read sections 1 and 2 first.
+--
+-- WHEN YOU NEED IT
+-- ----------------
+-- msme_pack_financial_years.sql rebuilds entitlement from msme_pack_payments.
+-- It reports success even when it matches nothing, because "no paid pack
+-- rows" is not an error — so a migration that ran cleanly and changed nothing
+-- looks exactly like one that worked.
+--
+-- Use this when section 2 shows no 'years' entry for a year the firm really
+-- did pay for, and section 1 explains why the migration could not find it:
+--
+--   * no row at all for that year   — the pack was granted by hand, straight
+--                                     into the config, so there was never a
+--                                     payment to rebuild from
+--   * status is 'pending'           — the order was created but the webhook
+--                                     never marked it paid
+--   * paid_at is null               — same cause; paid_at is written by the
+--                                     webhook or the client-side verify
+--
+-- For the middle two, prefer fixing the payment row and re-running the
+-- migration, so the history and the entitlement agree:
+--
+--   update msme_pack_payments
+--      set status = 'paid', paid_at = '2025-07-01T00:00:00Z'
+--    where id = '<payment-uuid>';
+--
+-- Only use the direct grant below when there is genuinely no payment to fix.
+--
+-- EDIT ALL FOUR: the firm name, the year, the tier and the limit. Tier and
+-- limit must agree — the limit is what gets enforced, the tier is only what
+-- gets displayed, so a mismatch shows one plan and gives another.
+--   pack_25 = 25 · pack_100 = 100 · pack_250 = 250 · pack_500 = 500
+--
+-- update org_feature_settings s
+--    set config = jsonb_set(
+--          coalesce(s.config, '{}'::jsonb),
+--          '{years}',
+--          coalesce(s.config -> 'years', '{}'::jsonb)
+--            || jsonb_build_object(
+--                 '2025-26',                       -- the financial year
+--                 jsonb_build_object(
+--                   'tier',         'pack_250',    -- displayed
+--                   'vendor_limit', 250,           -- enforced
+--                   'paid_at',      '2025-07-01T00:00:00.000Z'
+--                 )
+--               ),
+--          true
+--        )
+--   from organisations o
+--  where o.id = s.org_id
+--    and s.feature_key = 'msme_pack'
+--    and o.name ilike '%FIRM NAME%';
+--
+-- Note the order: existing years on the LEFT, the new one on the RIGHT, so
+-- this one wins for its year and every other year is left alone. The
+-- migration deliberately concatenates the other way round, because there the
+-- application's own writes outrank anything reconstructed.
+--
+-- Then re-run section 4. Nothing needs redeploying — the next page load reads
+-- the config fresh.
+-- ===========================================================================
