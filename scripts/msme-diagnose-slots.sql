@@ -165,3 +165,198 @@ left join lateral (
 ) d on true
 where o.name ilike '%FIRM NAME%'
 group by o.name;
+
+
+-- ===========================================================================
+-- 6. REMEDIATION — grant one financial year by hand
+-- ===========================================================================
+-- This section WRITES. It is commented out. Read sections 1 and 2 first.
+--
+-- WHEN YOU NEED IT
+-- ----------------
+-- msme_pack_financial_years.sql rebuilds entitlement from msme_pack_payments.
+-- It reports success even when it matches nothing, because "no paid pack
+-- rows" is not an error — so a migration that ran cleanly and changed nothing
+-- looks exactly like one that worked.
+--
+-- Use this when section 2 shows no 'years' entry for a year the firm really
+-- did pay for, and section 1 explains why the migration could not find it:
+--
+--   * no row at all for that year   — the pack was granted by hand, straight
+--                                     into the config, so there was never a
+--                                     payment to rebuild from
+--   * status is 'pending'           — the order was created but the webhook
+--                                     never marked it paid
+--   * paid_at is null               — same cause; paid_at is written by the
+--                                     webhook or the client-side verify
+--
+-- For the middle two, prefer fixing the payment row and re-running the
+-- migration, so the history and the entitlement agree:
+--
+--   update msme_pack_payments
+--      set status = 'paid', paid_at = '2025-07-01T00:00:00Z'
+--    where id = '<payment-uuid>';
+--
+-- Only use the direct grant below when there is genuinely no payment to fix.
+--
+-- EDIT ALL FOUR: the firm name, the year, the tier and the limit. Tier and
+-- limit must agree — the limit is what gets enforced, the tier is only what
+-- gets displayed, so a mismatch shows one plan and gives another.
+--   pack_25 = 25 · pack_100 = 100 · pack_250 = 250 · pack_500 = 500
+--
+-- update org_feature_settings s
+--    set config = jsonb_set(
+--          coalesce(s.config, '{}'::jsonb),
+--          '{years}',
+--          coalesce(s.config -> 'years', '{}'::jsonb)
+--            || jsonb_build_object(
+--                 '2025-26',                       -- the financial year
+--                 jsonb_build_object(
+--                   'tier',         'pack_250',    -- displayed
+--                   'vendor_limit', 250,           -- enforced
+--                   'paid_at',      '2025-07-01T00:00:00.000Z'
+--                 )
+--               ),
+--          true
+--        )
+--   from organisations o
+--  where o.id = s.org_id
+--    and s.feature_key = 'msme_pack'
+--    and o.name ilike '%FIRM NAME%';
+--
+-- Note the order: existing years on the LEFT, the new one on the RIGHT, so
+-- this one wins for its year and every other year is left alone. The
+-- migration deliberately concatenates the other way round, because there the
+-- application's own writes outrank anything reconstructed.
+--
+-- Then re-run section 4. Nothing needs redeploying — the next page load reads
+-- the config fresh.
+-- ===========================================================================
+
+
+-- ===========================================================================
+-- 7. REMEDIATION — move a year that was filed one year early
+-- ===========================================================================
+-- This section WRITES. It is commented out.
+--
+-- WHEN YOU NEED IT
+-- ----------------
+-- The migration reads the financial year off each payment's paid_at, because
+-- msme_pack_payments has no year column — until packs were sold by year there
+-- was nothing to record. So a pack paid for in January, February or March
+-- lands one year early: under the old rolling term, paying in February bought
+-- twelve months reaching well into the next financial year, and the firm was
+-- usually buying the year about to start.
+--
+-- Section 1 shows this directly. A payment dated 2025-02-xx prints
+-- fy_start = 2024, so the entitlement went to 2024-25 and the year the firm
+-- thinks it bought — 2025-26 — reads as free.
+--
+-- Check before moving: a firm genuinely active in 2024-25 may have been
+-- entitled to that year too. Section 3 answers it — if 2024-25 shows vendors
+-- emailed, the pack belongs where it is and the later year needs its own
+-- grant from section 6 instead of this move.
+--
+-- EDIT the firm name and both years. The old entry is deleted and the new one
+-- written in a single statement, so the entitlement is never in two places.
+--
+-- update org_feature_settings s
+--    set config = jsonb_set(
+--          coalesce(s.config, '{}'::jsonb),
+--          '{years}',
+--          (coalesce(s.config -> 'years', '{}'::jsonb) - '2024-25')   -- from
+--            || jsonb_build_object(
+--                 '2025-26',                                          -- to
+--                 coalesce(s.config -> 'years' -> '2024-25', '{}'::jsonb)
+--               ),
+--          true
+--        )
+--   from organisations o
+--  where o.id = s.org_id
+--    and s.feature_key = 'msme_pack'
+--    and o.name ilike '%FIRM NAME%'
+--    and s.config -> 'years' -> '2024-25' is not null;   -- no-op if absent
+--
+-- The tier, limit and paid_at carry across untouched — this moves the entry,
+-- it does not rewrite it. paid_at stays the real payment date, which is what
+-- you want: it is a record of when money changed hands, not of which year it
+-- bought.
+--
+-- The last condition makes it safe to run twice: once the entry has moved
+-- there is nothing to match, so a second run changes nothing rather than
+-- overwriting the destination with an empty object.
+--
+-- Then re-run section 4.
+-- ===========================================================================
+
+
+-- ===========================================================================
+-- 8. SWEEP — every firm left short, across all orgs
+-- ===========================================================================
+-- Read-only. Run this once after the backfill, rather than waiting for each
+-- firm to complain.
+--
+-- Lists every (org, financial year) where more vendors were emailed than that
+-- year is entitled to. Add-on slots are included, so a firm that bought extra
+-- capacity is not reported as over when it is not.
+--
+-- READ THE tier COLUMN — it separates two very different situations:
+--
+--   tier = 'free'      No pack for that year. Usually a firm onboarded under
+--                      the old rolling term, where one grant stretched across
+--                      two financial years. Nothing was taken from them; the
+--                      grant simply maps to the year it was paid in. Decide
+--                      whether the year they worked should be granted too —
+--                      section 6 — and check section 1 first to see what they
+--                      actually bought.
+--
+--   tier = 'pack_...'  Genuinely over a pack they hold for that year. Not a
+--                      consequence of the model change. Leave it; this is the
+--                      limit doing its job.
+--
+-- Years run from 2023-24 to the one in progress.
+
+with spans as (
+  select
+    o.id                                                            as org_id,
+    o.name,
+    g.y                                                             as fy_start,
+    g.y::text || '-' || lpad(((g.y + 1) % 100)::text, 2, '0')       as financial_year,
+    make_date(g.y, 9, 30)                                           as h1,
+    make_date(g.y + 1, 3, 31)                                       as h2
+  from organisations o
+  cross join generate_series(
+    2023,
+    extract(year from now() at time zone 'Asia/Kolkata')::int
+  ) as g(y)
+),
+scored as (
+  select
+    s.name,
+    s.financial_year,
+    coalesce(pack.config -> 'years' -> s.financial_year ->> 'tier', 'free')          as tier,
+    coalesce((pack.config -> 'years' -> s.financial_year ->> 'vendor_limit')::int, 5)
+      + coalesce((addon.config ->> 'extra_slots')::int, 0)                           as vendor_limit,
+    (
+      select count(distinct d.vendor_id)
+      from msme_declarations d
+      where d.org_id      = s.org_id
+        and d.period_end in (s.h1, s.h2)
+        and d.email_count >= 1
+    )                                                                                as slots_used
+  from spans s
+  left join org_feature_settings pack
+    on pack.org_id = s.org_id and pack.feature_key = 'msme_pack'
+  left join org_feature_settings addon
+    on addon.org_id = s.org_id and addon.feature_key = 'msme_addon_slots'
+)
+select
+  name,
+  financial_year,
+  tier,
+  vendor_limit,
+  slots_used,
+  slots_used - vendor_limit as over_by
+from scored
+where slots_used > vendor_limit
+order by over_by desc, name, financial_year;
