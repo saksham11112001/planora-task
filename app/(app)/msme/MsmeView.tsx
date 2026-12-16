@@ -345,6 +345,26 @@ export function MsmeView({ userRole, orgName }: Props) {
   // with the switch's own fetch.
   useEffect(() => { fetchVendors() }, [])   // eslint-disable-line react-hooks/exhaustive-deps
 
+  /* ?upgrade=1 opens the pack panel on arrival.
+  
+      The abandoned-checkout toast (components/msme/PendingPaymentNudge) offers
+      a "Finish payment" button, and a button with that label has to land on the
+      thing it names rather than merely on the page that contains it.
+  
+      Read once from the URL instead of through useSearchParams: this is a
+      one-shot instruction, not reactive state, and it keeps the page off the
+      hook's static-rendering requirements. The parameter is then stripped so a
+      refresh — or the back button — does not reopen the panel over whatever the
+      person went on to do. */
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const url = new URL(window.location.href)
+    if (url.searchParams.get('upgrade') !== '1') return
+    setShowUpgrade(true)
+    url.searchParams.delete('upgrade')
+    window.history.replaceState({}, '', url.pathname + url.search + url.hash)
+  }, [])
+
   // Switch cycles. Clears the selection and any checked rows: both are keyed
   // to vendors as they stood in the period being left.
   const switchPeriod = useCallback((next: string) => {

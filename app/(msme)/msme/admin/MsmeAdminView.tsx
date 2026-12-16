@@ -1,5 +1,6 @@
 'use client'
 import { useEffect, useState } from 'react'
+import { MarketingLeadsPanel } from './MarketingLeadsPanel'
 
 const TEAL   = '#0d9488'
 const DARK   = '#0f172a'
@@ -222,6 +223,10 @@ export default function MsmeAdminView() {
           </table>
         </div>
       </div>
+
+      {/* Captured on the public landing page. Its own fetch, so a slow or
+          failing leads read never blocks the org statistics above it. */}
+      <MarketingLeadsPanel />
     </div>
   )
 }

@@ -4,6 +4,7 @@ import { usePathname }    from 'next/navigation'
 import { Sidebar }        from '@/components/layout/Sidebar'
 import { Header }         from '@/components/layout/Header'
 import { ToastContainer } from '@/components/ui/Toast'
+import { PendingPaymentNudge } from '@/components/msme/PendingPaymentNudge'
 import { ConfirmDialogHost } from '@/components/ui/ConfirmDialog'
 import { RouteLoader }   from '@/components/ui/RouteLoader'
 import { AppLoader }     from '@/components/ui/AppLoader'
@@ -138,6 +139,9 @@ export function AppShell({ user, org, role, workspaceId, allOrgs, children }: Pr
       </div>
 
       <ToastContainer/>
+      {/* Reminds owners/admins about an MSME checkout they abandoned. Renders
+          nothing; it only pushes a toast, at most once a day. */}
+      <PendingPaymentNudge/>
       <ConfirmDialogHost/>
       <SearchModal/>
       <Suspense fallback={null}>

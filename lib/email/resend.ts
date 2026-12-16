@@ -7,13 +7,45 @@
  *   BREVO_API_KEY  — from Brevo Dashboard → SMTP & API → API Keys
  *
  * Optional:
- *   FROM_EMAIL     — "Display Name <email@domain.com>"  (default shown below)
- *   DISABLE_EMAILS — set to "true" to suppress all sends (useful in dev)
+ *   FROM_EMAIL           — "Display Name <email@domain.com>"  (default below)
+ *   MARKETING_FROM_EMAIL — sender for bulk promotional mail only (see below)
+ *   DISABLE_EMAILS       — set to "true" to suppress all sends (useful in dev)
  */
 
 import * as Sentry from '@sentry/nextjs'
 
 export const FROM = process.env.FROM_EMAIL ?? 'upFloat <noreply@upfloat.co>'
+
+/**
+ * Sender for bulk promotional mail — the weekly engagement campaign.
+ *
+ * WHY THIS IS SEPARABLE
+ * ---------------------
+ * Spam complaints are recorded against the sending DOMAIN, and that reputation
+ * is then applied to everything else the domain sends. Today marketing and
+ * transactional mail leave from one address, so a run of complaints on a
+ * promotional send would degrade delivery of the messages customers actually
+ * pay for: the MSME vendor chases, task notifications, approval requests,
+ * password resets.
+ *
+ * Those two kinds of mail want opposite things. Transactional mail must arrive
+ * — it is part of the product working. Promotional mail is worth sending but
+ * never worth risking the first kind for. Giving each its own identity is what
+ * stops one spending the other's reputation.
+ *
+ * DEFAULTS TO FROM, DELIBERATELY
+ * ------------------------------
+ * Unset, this is exactly today's behaviour, so adding it changes nothing on its
+ * own. Point it at a subdomain only once that subdomain has its own SPF, DKIM
+ * and DMARC records published and has been warmed up — a brand-new sending
+ * domain with no history starts with no reputation, and pushing the full weekly
+ * volume through it on day one lands the lot in spam. Warm-up is a DNS and
+ * volume exercise, not a code change, which is why this is an env var and not a
+ * constant.
+ *
+ *   MARKETING_FROM_EMAIL="upFloat <hello@news.upfloat.co>"
+ */
+export const MARKETING_FROM = process.env.MARKETING_FROM_EMAIL ?? FROM
 
 /** Ceiling on a single send. Generous for a transactional API, and finite. */
 const SEND_TIMEOUT_MS = 15_000

@@ -1,9 +1,11 @@
 import { inngest }           from '../client'
 import { createAdminClient } from '@/lib/supabase/admin'
-import { resend, FROM }      from '@/lib/email/resend'
-import { ENGAGEMENT_ITEMS }  from '@/lib/email/engagementContent'
+import { resend, MARKETING_FROM } from '@/lib/email/resend'
+import { selectNextItem }    from '@/lib/email/engagementContent'
 import { engagementEmailHtml, engagementEmailText, engagementEmailSubject } from '@/lib/email/templates/engagementEmail'
 import { marketingUnsubUrl } from '@/lib/email/marketingToken'
+import { unsubscribeHeaders } from '@/lib/email/unsubscribeHeaders'
+import { chunk, fetchAllRows } from '@/lib/supabase/fetchAll'
 
 /**
  * Weekly engagement email — Tuesday 10:30 AM IST (good open-rate slot,
@@ -54,16 +56,58 @@ export const engagementEmails = inngest.createFunction(
     })
     if (!recipients.length) return { sent: 0 }
 
-    // 2. Sent history for all recipients in one query
-    const historyByUser = await step.run('fetch-history', async () => {
-      const { data } = await admin
-        .from('marketing_email_log')
-        .select('user_id, template_id')
-        .in('user_id', recipients.map(r => r.id))
-      const map: Record<string, string[]> = {}
-      for (const row of data ?? []) (map[row.user_id] ??= []).push(row.template_id)
-      return map
+    // 2. Sent history for all recipients.
+    //
+    // CHUNKED AND PAGED, and it has to be. This read is the ONLY thing
+    // standing between a user and a repeat of an email they have already had,
+    // and it was a single unpaged .in() over every recipient. PostgREST caps a
+    // response at 1000 rows in silence, and this table holds one row per user
+    // PER TEMPLATE — so once the average recipient had received two pieces,
+    // 500 recipients crossed the cap and the history came back short.
+    //
+    // A short history does not fail loudly. It makes the selector pick an item
+    // the user already received, the mail goes out, and only then does the log
+    // insert trip the UNIQUE (user_id, template_id) constraint — protecting the
+    // log, not the reader, who now has the same email twice.
+    //
+    // Ordered by sent_at so the LAST item per user is identifiable; the
+    // category rotation below needs it.
+    const { history, historyIncomplete } = await step.run('fetch-history', async () => {
+      const rows: { user_id: string; template_id: string; sent_at: string }[] = []
+      let incomplete = false
+      for (const part of chunk(recipients.map(r => r.id))) {
+        const { data, error, truncated } = await fetchAllRows<{
+          user_id: string; template_id: string; sent_at: string
+        }>(
+          (from, to) => admin
+            .from('marketing_email_log')
+            .select('user_id, template_id, sent_at')
+            .in('user_id', part)
+            .order('sent_at', { ascending: true })
+            .order('id', { ascending: true })
+            .range(from, to),
+          { maxRows: 100_000 },
+        )
+        if (error || truncated) incomplete = true
+        if (data) rows.push(...data)
+      }
+      return { history: rows, historyIncomplete: incomplete }
     })
+
+    // Refuse the whole run rather than send duplicates to an unknown subset.
+    // A week with no engagement email costs nothing; a week where part of the
+    // list gets a repeat costs trust and unsubscribes.
+    if (historyIncomplete) {
+      console.error('[engagement] send history incomplete — run skipped to avoid duplicate sends')
+      return { sent: 0, skipped: 'incomplete-history' }
+    }
+
+    const historyByUser: Record<string, string[]> = {}
+    const lastTemplateByUser: Record<string, string> = {}
+    for (const row of history) {
+      (historyByUser[row.user_id] ??= []).push(row.template_id)
+      lastTemplateByUser[row.user_id] = row.template_id   // rows are sent_at ascending
+    }
 
     // 3. Send — capped per run to keep within Brevo daily limits
     const MAX_PER_RUN = 500
@@ -72,17 +116,35 @@ export const engagementEmails = inngest.createFunction(
     for (const r of recipients) {
       if (sent >= MAX_PER_RUN) break
       const already = new Set(historyByUser[r.id] ?? [])
-      const item = ENGAGEMENT_ITEMS.find(i => !already.has(i.id))
+
+      // Next unreceived piece, preferring a different category from their last
+      // send. Rules and rationale live with the catalogue in engagementContent.
+      const item = selectNextItem(already, lastTemplateByUser[r.id])
       if (!item) { exhausted++; continue }   // finished the whole catalogue
 
       await step.run(`send-${r.id}-${item.id}`, async () => {
         const unsubscribeUrl = marketingUnsubUrl(r.id)
         const { error } = await resend.emails.send({
-          from:    FROM,
+          // The promotional identity. Identical to FROM until
+          // MARKETING_FROM_EMAIL is set, at which point this campaign stops
+          // spending the reputation the vendor chases depend on.
+          from:    MARKETING_FROM,
           to:      r.email,
           subject: engagementEmailSubject(item),
           html:    engagementEmailHtml(item, { recipientName: r.name, unsubscribeUrl }),
           text:    engagementEmailText(item, { recipientName: r.name, unsubscribeUrl }),
+          // One-click unsubscribe. The URL was only ever in the body, where
+          // the recipient has to go looking for it — these headers are what
+          // Gmail and Outlook read to put their own Unsubscribe button beside
+          // the sender name, and since February 2024 Gmail and Yahoo expect
+          // them of bulk senders.
+          //
+          // This matters more here than on vendor mail. This IS the bulk
+          // promotional send, and a recipient who cannot find the opt-out
+          // reaches for "report spam" instead — a verdict recorded against
+          // upfloat.co, the same domain that carries every customer's vendor
+          // chases and every task notification.
+          headers: unsubscribeHeaders(unsubscribeUrl),
         }) ?? {}
         if (error) {
           console.error('[engagement] send failed for', r.email, '—', error)
