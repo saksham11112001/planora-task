@@ -1,6 +1,6 @@
 import { inngest }           from '../client'
 import { createAdminClient } from '@/lib/supabase/admin'
-import { resend, FROM }      from '@/lib/email/resend'
+import { resend, MARKETING_FROM } from '@/lib/email/resend'
 import { selectNextItem }    from '@/lib/email/engagementContent'
 import { engagementEmailHtml, engagementEmailText, engagementEmailSubject } from '@/lib/email/templates/engagementEmail'
 import { marketingUnsubUrl } from '@/lib/email/marketingToken'
@@ -125,7 +125,10 @@ export const engagementEmails = inngest.createFunction(
       await step.run(`send-${r.id}-${item.id}`, async () => {
         const unsubscribeUrl = marketingUnsubUrl(r.id)
         const { error } = await resend.emails.send({
-          from:    FROM,
+          // The promotional identity. Identical to FROM until
+          // MARKETING_FROM_EMAIL is set, at which point this campaign stops
+          // spending the reputation the vendor chases depend on.
+          from:    MARKETING_FROM,
           to:      r.email,
           subject: engagementEmailSubject(item),
           html:    engagementEmailHtml(item, { recipientName: r.name, unsubscribeUrl }),
