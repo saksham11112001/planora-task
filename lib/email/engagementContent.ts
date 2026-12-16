@@ -968,6 +968,124 @@ export const ENGAGEMENT_ITEMS: EngagementItem[] = [
       'Make the orientation part of your kickoff checklist and it never gets skipped.',
     ],
     cta: { label: 'Add it to onboarding', href: `${APP}/clients/new` } },
+
+  // ── MSME case studies ──────────────────────────────────────────────────────
+  //
+  // Marketing items for the MSME module, written as situations rather than
+  // features: a firm hits a wall, and the thing that got them past it is named.
+  //
+  // THE RULE THESE FOLLOW, AND WHY
+  // ------------------------------
+  // No invented firm names, no invented numbers, no quoted testimonials. Every
+  // outcome below is a statement about what the SOFTWARE does — which is
+  // verifiable in the code and demonstrable in a demo — not about results a
+  // named customer got. A fabricated case study is a liability the first time a
+  // prospect asks "which firm was that?", and a CA audience is exactly the
+  // audience that asks.
+  //
+  // To cite a real client, get their written permission first, then replace the
+  // mechanical sentence with their figure and name. Until then these stand on
+  // their own: the statutory facts are real, and so is every capability
+  // described.
+  //
+  // The situations are composites of patterns that recur in support, not
+  // accounts of single firms.
+
+  { id: 'case-deadline-scramble', category: 'msme', emoji: '🗓️',
+    subject: 'Sixty vendors, nine days, one filing',
+    title: 'The week before 31 October',
+    body: [
+      'The pattern is always the same. A client remembers MSME-1 in late October, the vendor list runs to several dozen names, and someone in the firm is about to spend a week sending individual emails and tracking replies in a spreadsheet.',
+      'upFloat sends the whole list in one action, each vendor getting their own secure link, and tracks every reply against that specific half-year. Reminders go out on their own schedule afterwards — so the chasing continues without anyone doing the chasing.',
+    ],
+    tip: 'Each half-year is counted separately. A vendor who answered for September is still chased for March, and vice versa.',
+    cta: { label: 'See how a bulk request works', href: MSME } },
+
+  { id: 'case-silent-vendor', category: 'msme', emoji: '🤐',
+    subject: 'What to file when a vendor never answers',
+    title: 'The vendors who say nothing are the hard part',
+    body: [
+      'Any firm can record the vendors who reply. The question an auditor actually asks is about the ones who did not — and "we emailed them, I think" is not a position you want to be defending months later.',
+      'Every upFloat vendor request promises a 15-day reply window in writing. When it passes with no answer, the non-response pack assembles the evidence: who was written to, at which address, on which dates, and that nothing came back — with a declaration for the partner to sign.',
+    ],
+    tip: 'The pack deliberately separates vendors who were never contacted from those who were. A presumption only covers the second group.',
+    cta: { label: 'See the non-response pack', href: MSME } },
+
+  { id: 'case-ledger-truth', category: 'msme', emoji: '📒',
+    subject: 'Whose number goes on the return?',
+    title: 'The vendor says one figure, the books say another',
+    body: [
+      'Asking a supplier what you owe them produces a number. Whether it matches your client\'s own ledger is a separate question, and on a statutory return the buyer\'s books are the better answer.',
+      'Import the ledger from Tally or Excel and upFloat derives the outstanding balance as on any period end from the invoices themselves, falling back to the declared figure only where no ledger exists. The report says which vendors came from which source, so nothing is quietly substituted.',
+    ],
+    cta: { label: 'Import a ledger', href: MSME } },
+
+  { id: 'case-wrong-address', category: 'msme', emoji: '📮',
+    subject: 'The vendor email that was wrong all along',
+    title: 'A typo should not cost you a vendor',
+    body: [
+      'Half the "unresponsive" vendors on a list were never reachable: the address in the client\'s master data has a typo, or belongs to someone who left the company two years ago.',
+      'upFloat tells you which it is. A hard bounce is flagged with the reason, the address can be corrected, and the request re-sent — without consuming a new vendor slot, because it is the same vendor. A mailbox that was simply full is treated as retryable rather than dead.',
+    ],
+    tip: 'Correcting a bounced address clears the block automatically. Re-saving the same address does not — so an opt-out cannot be undone by accident.',
+    cta: { label: 'See bounce handling', href: MSME } },
+
+  { id: 'case-offline-reply', category: 'msme', emoji: '📎',
+    subject: 'When the vendor just emails you the certificate',
+    title: 'Not every vendor will use the form',
+    body: [
+      'Plenty of suppliers reply the way they always have: a photo of the Udyam certificate attached to a one-line email, or a WhatsApp forward. Refusing that is not an option when they are the client\'s largest vendor.',
+      'Record it in upFloat and it lands on the same row, validated the same way, with the source marked as keyed in by the firm rather than declared by the vendor. The one thing it never records is the vendor\'s consent tick-box, because nobody can tick that on someone else\'s behalf.',
+    ],
+    cta: { label: 'Record an offline reply', href: MSME } },
+
+  { id: 'case-form1-gaps', category: 'msme', emoji: '🧩',
+    subject: 'The return that was missing three fields',
+    title: 'Find the gaps here, not at the MCA portal',
+    body: [
+      'Form MSME-1 wants the supplier\'s name, PAN, amount outstanding, the date it has been outstanding from, and the reason for the delay. Discovering at the portal that two of those are blank for eleven vendors is a bad afternoon.',
+      'upFloat builds the schedule and names what is missing per row instead of leaving a silent blank — and the delay reason and due-from date are editable in place, so the gap is closed where it was found.',
+    ],
+    tip: 'Rows are ordered by descending balance, so the exposures a reviewer checks first are already at the top.',
+    cta: { label: 'Build the MSME-1 schedule', href: MSME } },
+
+  { id: 'case-medium-excluded', category: 'msme', emoji: '🚫',
+    subject: 'Why your biggest supplier is not on the return',
+    title: 'An absence that needs explaining',
+    body: [
+      'Form MSME-1 covers Micro and Small enterprises. A Medium supplier with a large unpaid balance is correctly absent — but a reviewer looking at the schedule cannot tell a deliberate exclusion from a missed vendor.',
+      'So upFloat lists them. Every excluded vendor appears with the reason: Medium enterprise, declared non-MSME, nil balance, or no declaration received. The absence is visible instead of looking like an omission.',
+    ],
+    cta: { label: 'See an exclusion list', href: MSME } },
+
+  { id: 'case-43bh-before-march', category: 'msme', emoji: '⏳',
+    subject: 'The disallowance you can still prevent',
+    title: 'February is when 43B(h) is still fixable',
+    body: [
+      'Once the year closes, an unpaid Micro or Small supplier balance past the 45-day limit is a deduction deferred to the year of payment. Before it closes, it is a payment decision someone can still make.',
+      'upFloat assesses the exposure invoice by invoice from the imported ledger: which invoices breached, by how many days, what is disallowed, and the Section 16 interest at three times the bank rate, compounded monthly. The rate used is stated on the report, so no figure is filed without the reader knowing which rate produced it.',
+    ],
+    tip: 'Traders are totalled separately from manufacturers and service providers, so the headline figure is the one a firm means to defend.',
+    cta: { label: 'Run an exposure report', href: MSME } },
+
+  { id: 'case-audit-question', category: 'msme', emoji: '🔍',
+    subject: '"Show me that you asked"',
+    title: 'The question that arrives a year later',
+    body: [
+      'Vendor classification is only half the work. The other half is being able to show, long after the filing, how the classification was reached — which request was sent, when, to which address, and what came back.',
+      'Every send, reminder, bounce and declaration in upFloat is timestamped against the vendor and the half-year, and exports as an audit trail. The working paper assembles itself while the work is being done, rather than being reconstructed afterwards from memory.',
+    ],
+    cta: { label: 'See the audit trail', href: MSME } },
+
+  { id: 'case-first-cycle-free', category: 'msme', emoji: '🚀',
+    subject: 'Try it on five vendors before you commit',
+    title: 'The smallest sensible first step',
+    body: [
+      'Nobody should buy a vendor-tracking module on a promise. Pick one client, pick their five most significant suppliers, and run a full cycle: send the requests, watch the declarations arrive, generate the schedule.',
+      'Every financial year includes a free allowance of five vendors, so that first cycle costs nothing. If the declarations come back clean and the schedule is what you would have produced by hand, the decision makes itself.',
+    ],
+    tip: 'The allowance is per financial year, not per account — a new year starts with a fresh five.',
+    cta: { label: 'Start with five vendors', href: MSME } },
 ]
 
 /** Stable ordered list of template ids (send order = catalogue order). */
@@ -975,4 +1093,33 @@ export const ENGAGEMENT_ORDER = ENGAGEMENT_ITEMS.map(i => i.id)
 
 export function getEngagementItem(id: string): EngagementItem | undefined {
   return ENGAGEMENT_ITEMS.find(i => i.id === id)
+}
+
+/**
+ * Picks the next piece for one recipient.
+ *
+ * Two rules, in order:
+ *   1. Never repeat something they have already received. This is the hard
+ *      rule — breaking it is the only failure a reader actually notices.
+ *   2. Prefer not to use the same CATEGORY as their last send, so consecutive
+ *      weeks feel varied.
+ *
+ * Rule 2 is a preference, not a constraint: when everything left shares the
+ * last category it is dropped rather than letting a reader fall off the list
+ * over a question of variety.
+ *
+ * It lives here, next to the catalogue and importable without a Supabase
+ * client, so the ordering rules can be tested without sending email.
+ *
+ * @param already      ids this user has already been sent
+ * @param lastTemplate the id of their most recent send, if any
+ */
+export function selectNextItem(
+  already: Set<string> | ReadonlySet<string>,
+  lastTemplate?: string,
+  items: readonly EngagementItem[] = ENGAGEMENT_ITEMS,
+): EngagementItem | undefined {
+  const lastCategory = items.find(i => i.id === lastTemplate)?.category
+  return items.find(i => !already.has(i.id) && i.category !== lastCategory)
+      ?? items.find(i => !already.has(i.id))
 }
