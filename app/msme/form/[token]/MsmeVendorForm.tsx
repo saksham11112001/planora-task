@@ -5,6 +5,26 @@ import { safeFetchJson } from '@/lib/http/safeFetch'
 const ACCENT = '#0d9488'
 const UDYAM_REGEX = /^UDYAM-[A-Z]{2}-\d{2}-\d{7}$/
 
+/* Where the receipt's footnote points.
+ 
+    The vendors who reach this page are businesses, and a business that buys
+    from MSME suppliers has the same half-yearly filing the page just helped
+    them answer for someone else. That makes them the most relevant audience
+    the product touches — and the only compliant way to reach them.
+ 
+    Their email address was collected for one declared purpose: MSME status
+    verification under the MSMED Act, which is what the consent box on this
+    form says and what the inviting email promises in writing ("not a
+    promotional email"). Mailing them anything else would contradict both, and
+    those addresses belong to the CA firm's client relationship, not to us. An
+    offer on a page the visitor chose to open is advertising; an email to a
+    list gathered for compliance is a repurposing of data we hold as processor.
+ 
+    So it lives here, after the receipt, and it only ever waits to be clicked.
+    Tagged separately from the email footer so the two can be told apart. */
+const SELF_SERVE_URL =
+  'https://msme.upfloat.co/?utm_source=vendor_form&utm_medium=referral&utm_campaign=receipt_footnote'
+
 interface VendorInfo {
   vendor_id: string
   vendor_name: string
@@ -396,7 +416,31 @@ export function MsmeVendorForm({ token }: { token: string }) {
           If you need to make any corrections, contact {info.org_name} directly.
         </p>
 
-        <p style={{ color: '#64748b', fontSize: 11, textAlign: 'center', margin: 0 }}>Powered by upFloat</p>
+        {/* upFloat's own footnote, not {info.org_name}'s.
+            Separated by a rule and labelled as being from the software, because
+            a visitor must never read it as their customer's accountant
+            advertising at them inside a statutory request. */}
+        <div style={{ borderTop: '1px solid #e2e8f0', paddingTop: 16, marginTop: 4 }}>
+          <p style={{ color: '#475569', fontSize: 12, lineHeight: 1.65, margin: '0 0 10px', textAlign: 'center' }}>
+            <strong style={{ color: '#0f172a' }}>Buy from MSME suppliers yourself?</strong><br/>
+            You have just answered this for {info.org_name}. If your business purchases
+            from Micro or Small enterprises, the same half-yearly declaration is yours
+            to collect — and the first five vendors are free.
+          </p>
+          <p style={{ textAlign: 'center', margin: '0 0 14px' }}>
+            <a href={SELF_SERVE_URL} target="_blank" rel="noopener noreferrer"
+              style={{
+                display: 'inline-block', fontSize: 12, fontWeight: 700, color: ACCENT,
+                textDecoration: 'none', border: `1px solid ${ACCENT}33`, borderRadius: 7,
+                padding: '6px 14px', background: `${ACCENT}0a`,
+              }}>
+              See how it works &rarr;
+            </a>
+          </p>
+          <p style={{ color: '#94a3b8', fontSize: 11, textAlign: 'center', margin: 0 }}>
+            Powered by upFloat &middot; {info.org_name} did not send this note
+          </p>
+        </div>
       </div>
     </div>
   )
