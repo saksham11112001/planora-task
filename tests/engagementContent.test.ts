@@ -55,8 +55,48 @@ describe('engagement catalogue integrity', () => {
 
   test('the MSME case studies are present and categorised', () => {
     const cases = ENGAGEMENT_ITEMS.filter(i => i.id.startsWith('case-'))
-    assert.ok(cases.length >= 10, `only ${cases.length} case studies`)
+    assert.ok(cases.length >= 18, `only ${cases.length} case studies`)
     for (const c of cases) assert.equal(c.category, 'msme', `${c.id} miscategorised`)
+  })
+
+  test('a new reader meets a case study within their first few weeks', () => {
+    /* The point of the campaign. Appended at the end of the catalogue these
+       sat at positions 103-120, which for anyone who joined recently meant
+       never — selection walks the catalogue in order. Anchoring the guarantee
+       here means a future append to the end cannot quietly bury them again. */
+    const already = new Set<string>()
+    let last: string | undefined
+    let firstCaseWeek = 0
+
+    for (let week = 1; week <= 10; week++) {
+      const next = selectNextItem(already, last)
+      if (!next) break
+      if (next.id.startsWith('case-')) { firstCaseWeek = week; break }
+      already.add(next.id)
+      last = next.id
+    }
+
+    assert.ok(firstCaseWeek > 0 && firstCaseWeek <= 4,
+      `first case study arrives in week ${firstCaseWeek || '>10'}; expected within 4`)
+  })
+
+  test('all the case studies go out inside the first forty weeks', () => {
+    // Spread by the category rotation rather than by hand, so this checks the
+    // outcome rather than the arrangement.
+    const total = ENGAGEMENT_ITEMS.filter(i => i.id.startsWith('case-')).length
+    const already = new Set<string>()
+    let last: string | undefined
+    let delivered = 0
+
+    for (let week = 1; week <= 40; week++) {
+      const next = selectNextItem(already, last)
+      if (!next) break
+      if (next.id.startsWith('case-')) delivered++
+      already.add(next.id)
+      last = next.id
+    }
+
+    assert.equal(delivered, total, `${delivered} of ${total} case studies sent in 40 weeks`)
   })
 })
 
