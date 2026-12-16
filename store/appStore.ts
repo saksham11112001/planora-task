@@ -32,7 +32,22 @@ export const useAppStore = create<AppState>((set) => ({
 }))
 
 /* Toast store */
-interface Toast { id: string; type: 'success'|'error'|'info'; message: string }
+
+/** Optional call to action on a toast.
+ *
+ *  Added for the pending-payment nudge: telling somebody a payment is
+ *  unfinished and giving them no way to finish it just moves the dead end.
+ *  Every existing caller omits it and is unaffected. */
+export interface ToastAction { label: string; href: string }
+
+interface Toast {
+  id: string
+  type: 'success'|'error'|'info'|'warning'
+  message: string
+  action?: ToastAction
+  /** Milliseconds before auto-dismiss. Omitted, the type decides. */
+  duration?: number
+}
 interface ToastState { toasts: Toast[]; push: (t: Omit<Toast,'id'>) => void; remove: (id: string) => void }
 
 export const useToastStore = create<ToastState>((set) => ({
@@ -40,17 +55,30 @@ export const useToastStore = create<ToastState>((set) => ({
   push: (t) => {
     const id = Math.random().toString(36).slice(2)
     set(s => ({ toasts: [...s.toasts, { ...t, id }] }))
-    // Errors stay visible longer (8s); success/info auto-dismiss after 3.5s
-    const delay = t.type === 'error' ? 8000 : 3500
+    // Errors and warnings stay visible longer (8s); success/info auto-dismiss
+    // after 3.5s. A toast carrying an action gets longer still — three and a
+    // half seconds is not enough to read a message and decide to act on it.
+    // An explicit duration wins over all of it.
+    const delay = t.duration
+      ?? (t.action ? 12000
+        : t.type === 'error' || t.type === 'warning' ? 8000
+        : 3500)
     setTimeout(() => set(s => ({ toasts: s.toasts.filter(x => x.id !== id) })), delay)
   },
   remove: (id) => set(s => ({ toasts: s.toasts.filter(x => x.id !== id) })),
 }))
 
 export const toast = {
-  success: (message: string) => useToastStore.getState().push({ type: 'success', message }),
-  error:   (message: string) => useToastStore.getState().push({ type: 'error',   message }),
-  info:    (message: string) => useToastStore.getState().push({ type: 'info',     message }),
+  success: (message: string, action?: ToastAction) =>
+    useToastStore.getState().push({ type: 'success', message, action }),
+  error:   (message: string, action?: ToastAction) =>
+    useToastStore.getState().push({ type: 'error',   message, action }),
+  info:    (message: string, action?: ToastAction) =>
+    useToastStore.getState().push({ type: 'info',    message, action }),
+  // The renderer has carried warning styling all along; nothing could reach it
+  // until now because the type union stopped at info.
+  warning: (message: string, action?: ToastAction) =>
+    useToastStore.getState().push({ type: 'warning', message, action }),
 }
 
 /* Confirmation store
