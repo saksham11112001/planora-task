@@ -29,6 +29,24 @@ interface Props {
 
 const ACCENT = '#0d9488'
 
+/* Attribution link in the footer.
+ 
+    This said "Powered by upFloat" as flat text for the life of the product,
+    which wasted the widest organic reach the product has: every one of these
+    goes to a BUSINESS, and a business that buys from MSME suppliers has the
+    same compliance problem the recipient's own accountant is solving with it.
+ 
+    It stays deliberately quiet — 11px, muted grey, below the sender's own
+    sign-off and contact block. This mail goes out on the CA firm's behalf and
+    carries their relationship with their supplier; the attribution must never
+    compete with their name or read as an advertisement inserted into their
+    correspondence. A link on the word already present is the whole change.
+ 
+    The campaign tag is what makes the channel measurable, so the decision to
+    keep or drop it can be made on numbers rather than on feel. */
+const ATTRIB_URL =
+  'https://msme.upfloat.co/?utm_source=vendor_email&utm_medium=email&utm_campaign=powered_by'
+
 // Subject format follows the widely-recognised corporate MSME-exercise style
 // (e.g. "Reminder 7 - MSME confirmations of Jones Lang ..."): first email has
 // no reminder prefix; follow-ups are numbered sequentially.
@@ -106,7 +124,7 @@ export function msmeVendorEmailText(p: Props): string {
     `On behalf of ${p.orgName}`,
     ...(p.contactName && p.contactEmail ? [``, `Questions? Contact ${p.contactName}${p.contactPhone ? ` (${p.contactPhone})` : ''} - ${p.contactEmail}`] : []),
     ``,
-    `Powered by upFloat`,
+    `Powered by upFloat - ${ATTRIB_URL}`,
     ...(p.unsubscribeUrl ? [``, `Don't want future emails about this? Unsubscribe: ${p.unsubscribeUrl}`] : []),
   ].join('\n')
 }
@@ -272,7 +290,7 @@ export function msmeVendorEmailHtml(p: Props): string {
         ${p.contactName}${p.contactPhone ? ` &nbsp;·&nbsp; ${p.contactPhone}` : ''}<br/>
         <a href="mailto:${p.contactEmail}" style="color:${ACCENT};text-decoration:none">${p.contactEmail}</a>
       </p>` : ''}
-      <p style="color:#94a3b8;font-size:11px;margin:8px 0 0">Powered by upFloat</p>
+      <p style="color:#94a3b8;font-size:11px;margin:8px 0 0">Powered by <a href="${ATTRIB_URL.replace(/&/g, '&amp;')}" style="color:#94a3b8;text-decoration:underline">upFloat</a></p>
       ${p.unsubscribeUrl ? `<p style="color:#cbd5e1;font-size:10px;margin:10px 0 0">
         Don't want future emails about this?
         <a href="${p.unsubscribeUrl}" style="color:#94a3b8;text-decoration:underline">Unsubscribe</a>
