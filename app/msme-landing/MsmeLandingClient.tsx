@@ -4,6 +4,7 @@ import { Suspense, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import Link from 'next/link'
 import { ScrollProgressBar, StickyCTA, Marquee, Reveal, AuroraBackground, Floating3DShapes } from '@/components/landing/Wow'
+import { MsmeLeadCapture } from './MsmeLeadCapture'
 import {
   Mail,
   Clock,
@@ -26,19 +27,9 @@ import {
 /* ============================================================
    Color palette
 ============================================================ */
-const C = {
-  bgLight: '#f0fdfa',
-  bgLight2: '#ccfbf1',
-  bgDark: '#0f2a27',
-  surface: '#ffffff',
-  teal: '#0d9488',
-  emerald: '#10b981',
-  amber: '#f59e0b',
-  red: '#ef4444',
-  text: '#0f172a',
-  muted: '#64748b',
-  border: 'rgba(15,42,39,0.08)',
-}
+// Palette lives in ./palette so MsmeLeadCapture can share it without a
+// circular import back through this file.
+import { C } from './palette'
 
 /* ============================================================
    Scroll reveal hook
@@ -1713,6 +1704,11 @@ function MsmeLandingInner() {
       <Reveal><UnlockTeaser /></Reveal>
       <Reveal><Testimonials /></Reveal>
       <Reveal><CtaSection loginUrl={loginUrl} /></Reveal>
+      {/* The "not yet" path. Sits straight after the signup CTA, so a visitor
+          who read to the bottom and did not click has somewhere to go other
+          than away. Inside the Suspense boundary around MsmeLandingInner,
+          which its useSearchParams needs. */}
+      <Reveal><MsmeLeadCapture /></Reveal>
       <Reveal><ContactSection /></Reveal>
       <Footer />
       <FloatingBadge />
