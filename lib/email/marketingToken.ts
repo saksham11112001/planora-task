@@ -1,9 +1,14 @@
 // HMAC signature for one-click marketing unsubscribe links.
 // Lives in lib/ (not the route file) because route files may only export handlers.
-import crypto from 'crypto'
+import crypto from 'node:crypto'
+import { signingSecret } from './signingSecret'
 
+// Throws in production when EMAIL_ACTION_SECRET is unset. That stops the
+// engagement-email job from building a batch, which is the safe direction: an
+// unsubscribe link signed with a repo-committed key lets a stranger opt other
+// people out, and a link that cannot be trusted is worse than a send we skip.
 function secret() {
-  return process.env.EMAIL_ACTION_SECRET ?? 'upfloat-email-action-dev-secret'
+  return signingSecret('a marketing unsubscribe link')
 }
 
 export function marketingUnsubSig(userId: string): string {
