@@ -1,733 +1,452 @@
-# PLANORA v2 — Updated Handover Document
-**GitHub:** saksham11112001/planora-task  
-**Live URL:** sng-adwisers.com  
-**Stack:** Next.js 15.5 · Supabase (xjaybcthnneppfdgmtaq) · Tailwind v4 · Inngest · Resend · Vercel  
-**Last Updated:** 2026-06-17 (Session 20)
+# upFloat — Developer Handover
+
+**Repo:** `saksham11112001/planora-task` · **Live:** upfloat.co, msme.upfloat.co, sng-adwisers.com
+**Stack:** Next.js 15.5 (App Router) · React 19 · Supabase · Tailwind v4 · Inngest · Brevo · Vercel
+**Last full audit:** 2026-12-17 → [`docs/codebase-audit-2026-12.md`](docs/codebase-audit-2026-12.md)
+
+> This document is for **the developer who inherits the code**. For moving accounts,
+> domains and billing to a new owner, see [`ACCOUNT_TRANSFER_GUIDE.md`](ACCOUNT_TRANSFER_GUIDE.md).
 
 ---
 
-## 1. CRITICAL RULES — NEVER BREAK
+## 1. What this is
 
-1. **NEVER** use `approver:users!tasks_approver_id_fkey` in Supabase joins — FK doesn't exist  
-   ✅ Use `approver:users!tasks_approver_id_fkey(id, name)` — this works (tasks table has approver_id FK)
-2. **ALWAYS** `.maybeSingle()` not `.single()` unless you're 100% sure a row exists
-3. **NEVER** hardcode `is_recurring: false` in tasks API — read from request body
-4. `TaskDetailPanel` is a **centered modal** (z-50 backdrop), NOT a sidebar drawer
-5. Landing/login/privacy/terms pages: **always light mode**, never inherit dark theme
-6. `'use client'` must be **FIRST LINE** of every client component
-7. Approval decision: map `'approve' → 'approved'`, `'reject' → 'rejected'` before Inngest call
-8. Excel template uses **Python/openpyxl** (`scripts/generate_template.py`) — SheetJS CE has no data validation
-9. Board view is **DEFAULT** tab in MyTasksView (not List)
-10. InboxView and RecurringView: use `&&` conditionals, **NEVER ternaries** `? () : null` — SWC crashes
-11. `canManage` must be defined before use in any component
-12. Do not auto-expand subtasks on mount — load only when user clicks
-13. **NEW:** When dragging to "Pending approval" kanban col, use `POST /api/tasks/:id/approve` with `{ decision: 'submit' }` — NOT a plain PATCH. Plain PATCH won't set `approval_status: 'pending'` and approver won't be notified.
-14. **NEW:** Import template sample rows now have `[SAMPLE]` prefix — `isSampleRow()` catches them
-15. **NEW:** Project `member_ids uuid[]` column controls visibility. NULL = org-wide. Only owner sees all.
-16. **NEW:** All hardcoded light bg colors (`#f0fdfa`, `#f5f3ff` etc.) break dark mode — always use `rgba(color, 0.12)` or CSS vars instead.
-17. **NEW (Sessions 14–17):** Portal dropdown/modal pattern — any dropdown or modal that could be clipped by parent `overflow`/`transform` must use `createPortal(..., document.body)` + `position: fixed` + `onMouseDown` for backdrop (never `onClick`). See AI_CONTEXT_CODEBASE.md "Portal Dropdown Pattern".
-18. **NEW (Sessions 14–17):** Phone number is the identity anchor for trials — one phone = one account = one trial. Phone is required at org creation (`app/api/onboarding`). `users.phone_number` has a unique partial index (NULLs allowed). Never skip phone validation in onboarding.
-19. **NEW (Sessions 14–17):** Referral anti-abuse has 7 guards including org age gate (48h), user-ID overlap, phone overlap, circular ring, and network ring. Constants: `MAX_EXTENSION_DAYS=42`, `EXTENSION_PER_REFERRAL=7`, `MIN_ORG_AGE_HOURS=48`. All guard failures return a single generic error (no enumeration).
-20. **NEW (Sessions 14–17):** Digest email mode is the default for ALL orgs (when no `org_feature_settings.notification_frequency` record exists, `getOrgNotifMode` returns `'digest'`). Every notification handler MUST check `getOrgNotifMode` or `getOrgNotifModeForUser` before calling a direct send function.
-21. **NEW (Sessions 18–19):** MSME Vendor Compliance Tracker — separate module at `/msme`. Vendors added via form; owner/admin/manager only. Razorpay payment gate for vendor reports (₹99/vendor). Bulk email via Resend (`POST /api/msme/shoot`). Magic-link share for client-facing vendor list. Tables: `msme_vendors`, `msme_payments`. SQL: `supabase/migrations/create_msme_tracker.sql` + `add_msme_payment_status.sql`.
-22. **NEW (Sessions 18–19):** Partner Portal — `/partner` (owner only). CAs earn commissions (Bronze 10% 1–4 referrals / Silver 15% 5–9 / Gold 20% 10+) when orgs join via their referral link. Tables: `partner_commissions`, `partner_payouts`. API: `GET /api/partner` (tier + stats + referred list), `POST /api/partner/payout` (min ₹500, no double-payout guard). Sidebar shows Handshake icon for owners only.
-25. **NEW (Session 20):** Standalone Partner Portal withdrawal feature — partners can request payouts (min ₹500) via bank transfer from `/partners/dashboard`. New `standalone_partner_withdrawals` table. API: `GET /api/partner-portal/withdraw` (balance), `POST /api/partner-portal/withdraw` (submit request with IFSC validation, no-duplicate-pending guard). Dashboard shows full withdrawal history with status badges (requested/processing/paid/rejected).
-26. **NEW (Session 20):** Partner portal referral transparency — signed-up MSME referrals now show pack tier purchased, amount paid (₹), and date. Commission per row shown. Data fetched via `users` → `org_members` → `msme_pack_payments` join in server component.
-27. **NEW (Session 20):** Standalone partner portal dark mode fix — `app/(partner-portal)/layout.tsx` now forces light mode via `color-scheme: light !important` CSS and `document.documentElement.classList.remove('dark')` script. Same fix applied to `app/(msme)/layout.tsx` and `app/msme/form/[token]/layout.tsx`.
-28. **NEW (Session 20):** MSME login redirect — `app/auth/callback/route.ts` detects if `host` header starts with `msme.` and uses `/msme` as default redirect (instead of `/dashboard`).
-29. **NEW (Session 20):** MSME export email audit trail — `MsmeView.tsx` export now generates a second Excel sheet "Email Audit Trail" from `/api/msme/email-logs` (new route). Columns: Vendor Name, Vendor Email, Email Attempt #, Date Sent, Time Sent, Opened On, Status When Sent, Current Status, Response Received On.
-30. **NEW (Session 20):** Partner portal `invite_count` bug fixed — was always resetting to 1 on every send. Now uses select-first-then-insert-or-update pattern in `/api/partner-portal/invite`.
-31. **NEW (Session 20):** MSME logout button moved to top navbar in `app/(msme)/layout.tsx` (`MsmeLogoutButton.tsx` client component, signs out and redirects to `/login?redirect=/msme`).
-23. **NEW (Sessions 18–19):** Reports revamp — `ReportsFetcher.tsx` now computes trajectory (12-week AreaChart), status breakdown (PieChart donut), action items (overdue by assignee / pending approvals / unassigned urgent), and top/bottom 3 performers — all from the existing 90-day tasks query (zero extra DB hits). `ReportsCharts.tsx` has 4 tabs: Overview, Team Performance, Action Items (executive summarized view for owners/admins), Time.
-24. **NEW (Sessions 18–19):** Walkthrough enhanced — now 20 slides. Added `msme-tracker` and `partner-portal` slides with SVG illustrations. Updated `welcome`, `reports`, `done` slides with richer detail. Storage key: `planora_wt_v3_${userId}`. Shows to accounts < 14 days old. `standalone` prop renders as full page.
+A multi-tenant SaaS for **Indian CA / CPA firms**. Two products share one codebase and
+one database:
+
+| Product | Where | What it does |
+|---|---|---|
+| **upFloat** (task manager) | `upfloat.co` → `/dashboard` | Tasks, recurring compliance, clients, projects, invoices, time, leave, CRM, reports |
+| **upFloat MSME** | `msme.upfloat.co` → `/msme` | Chases a firm's vendors for MSME declarations, computes s.43B(h) exposure, files MSME-1 |
+
+Plus two satellite surfaces: a **client portal** (magic-link, no login) and a
+**partner portal** (referral commissions).
+
+**Scale:** 112k lines TS/TSX · 558 files · 152 API routes · 71 pages · 57 tables ·
+24 background jobs · 84 migrations.
+
+**Honest framing:** this was built fast, largely with AI assistance, by a solo engineer
+alongside a practising CA. The code is in better shape than that suggests — `tsc` is
+clean, 810 tests pass, CI gates every push, and the comments are unusually good. What is
+*not* in good shape is the surrounding state: which migrations are applied, what 48 env
+vars do. Section 7 is the honest list.
 
 ---
 
-## 2. SUPABASE TABLES
+## 2. Get it running
 
-### ✅ KEEP (28 core tables)
-```
-billing_events, clients, email_daily_log, organisations, org_members,
-org_settings, org_feature_settings, product_subscriptions, projects,
-tasks, task_activity, task_attachments, task_comments, users,
-notification_preferences, user_profiles,
-invoices, invoice_items,                  ← Session 13 (add_billable_invoices.sql)
-referral_redemptions,                     ← Session 13 (add_org_codes_trial.sql) + Sessions 14–17 (redeemer_owner_phone column)
-notification_queue,                       ← digest email system
-ca_master_tasks, ca_client_assignments, ca_task_instances,
-msme_vendors, msme_payments,              ← Sessions 18–19 (create_msme_tracker.sql + add_msme_payment_status.sql)
-partner_commissions, partner_payouts,     ← Sessions 18–19 (add_partner_portal.sql)
-standalone_partner_withdrawals            ← Session 20 (add_standalone_partner_withdrawals.sql)
+```powershell
+git clone https://github.com/saksham11112001/planora-task.git; cd planora-task; npm install
 ```
 
-### ❌ DELETE (legacy merged tables)
-```
-coupons, flow_appraisal_overrides, flow_appraisal_summary, flow_instances,
-flow_stage_comments, flow_stage_instances, flow_stages_template, flow_templates,
-workspaces
+```powershell
+Copy-Item .env.example .env.local
 ```
 
-### Schema additions made in this session
-```sql
--- Projects member visibility (run this if not done)
-ALTER TABLE public.projects ADD COLUMN IF NOT EXISTS member_ids uuid[] DEFAULT NULL;
-CREATE INDEX IF NOT EXISTS idx_projects_member_ids ON public.projects USING GIN (member_ids);
+Fill in `.env.local`. **The four that actually block boot** are the three Supabase keys
+and `NEXT_PUBLIC_APP_URL` — everything else degrades gracefully, and `.env.example` says
+exactly what breaks without each one.
+
+```powershell
+npm run dev
 ```
 
-### Schema additions — Session 20
-```sql
--- Standalone partner withdrawal requests (supabase/migrations/add_standalone_partner_withdrawals.sql)
-CREATE TABLE IF NOT EXISTS standalone_partner_withdrawals (
-  id              uuid        PRIMARY KEY DEFAULT gen_random_uuid(),
-  partner_id      uuid        NOT NULL REFERENCES standalone_partners(id) ON DELETE CASCADE,
-  amount_paise    integer     NOT NULL,
-  account_name    text        NOT NULL,
-  bank_account    text        NOT NULL,
-  bank_ifsc       text        NOT NULL,
-  upi_id          text,
-  status          text        NOT NULL DEFAULT 'requested'
-                              CHECK (status IN ('requested', 'processing', 'paid', 'rejected')),
-  admin_note      text,
-  created_at      timestamptz NOT NULL DEFAULT now(),
-  processed_at    timestamptz
-);
-CREATE INDEX IF NOT EXISTS idx_standalone_partner_withdrawals_partner
-  ON standalone_partner_withdrawals(partner_id);
+Before you push, always:
+
+```powershell
+npm run typecheck; if ($?) { npm test }
 ```
 
-### Schema additions — Sessions 18–19
-```sql
--- MSME Vendor Compliance Tracker (supabase/migrations/create_msme_tracker.sql)
-CREATE TABLE msme_vendors (
-  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  org_id uuid NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
-  name text NOT NULL, udyam_number text, gstin text, pan text,
-  email text, phone text, address text, category text,
-  registration_date date, status text DEFAULT 'active',
-  notes text, custom_fields jsonb DEFAULT '{}',
-  created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now()
-);
--- RLS: org members read own org's vendors; managers+ write
+### What you need access to
 
--- MSME Payment Gate (supabase/migrations/add_msme_payment_status.sql)
-CREATE TABLE msme_payments (
-  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  org_id uuid NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
-  vendor_id uuid REFERENCES msme_vendors(id),
-  razorpay_order_id text, razorpay_payment_id text,
-  amount_paise int NOT NULL, status text DEFAULT 'pending',
-  created_at timestamptz DEFAULT now()
-);
+Supabase (project `xjaybcthnneppfdgmtaq`) · Vercel · Inngest · Brevo · Cloudflare R2 ·
+Razorpay · GitHub · Sentry · the domain registrar. The transfer order for all of these is
+in `ACCOUNT_TRANSFER_GUIDE.md`.
 
--- Partner Portal (supabase/migrations/add_partner_portal.sql)
-CREATE TABLE partner_commissions (
-  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  partner_org_id uuid NOT NULL REFERENCES organisations(id),
-  referred_org_id uuid NOT NULL REFERENCES organisations(id),
-  event text NOT NULL, plan_tier text,
-  commission_paise int NOT NULL DEFAULT 0,
-  status text NOT NULL DEFAULT 'pending',  -- pending | approved | paid
-  payout_id uuid, created_at timestamptz DEFAULT now()
-);
-CREATE TABLE partner_payouts (
-  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  partner_org_id uuid NOT NULL REFERENCES organisations(id),
-  amount_paise int NOT NULL,
-  status text NOT NULL DEFAULT 'requested',  -- requested | processing | paid | rejected
-  bank_details jsonb, note text,
-  created_at timestamptz DEFAULT now(), processed_at timestamptz
-);
--- RLS: partner org owner reads/writes own rows
-```
+### ⚠️ There is no seed script and no local database
 
-### Schema additions — Sessions 13–17
-```sql
--- Session 13: Billable tasks + Invoices (supabase/migrations/add_billable_invoices.sql)
-ALTER TABLE tasks ADD COLUMN IF NOT EXISTS is_billable bool DEFAULT false;
-ALTER TABLE tasks ADD COLUMN IF NOT EXISTS billable_amount numeric(12,2);
--- Creates: invoices, invoice_items tables + RLS + indexes + auto updated_at trigger
-
--- Session 13: Trial + Referral + Join codes (supabase/migrations/add_org_codes_trial.sql)
-ALTER TABLE organisations ADD COLUMN IF NOT EXISTS trial_started_at timestamptz;
-ALTER TABLE organisations ADD COLUMN IF NOT EXISTS trial_extension_days int DEFAULT 0;
-ALTER TABLE organisations ADD COLUMN IF NOT EXISTS referral_code text UNIQUE;
-ALTER TABLE organisations ADD COLUMN IF NOT EXISTS join_code text UNIQUE;
--- Creates: referral_redemptions table with UNIQUE(redeemer_org_id)
-
--- Sessions 14–17: Anti-abuse phone identity anchor (supabase/migrations/anti_abuse_referral.sql)
-CREATE UNIQUE INDEX IF NOT EXISTS users_phone_unique_idx ON users (phone_number) WHERE phone_number IS NOT NULL;
-CREATE INDEX IF NOT EXISTS rr_redeemer_referrer_idx ON referral_redemptions (redeemer_org_id, referrer_org_id);
-CREATE INDEX IF NOT EXISTS orgs_created_at_idx ON organisations (created_at);
-ALTER TABLE referral_redemptions ADD COLUMN IF NOT EXISTS redeemer_owner_phone TEXT;
-
--- notification_queue table (required for digest email system)
-CREATE TABLE IF NOT EXISTS notification_queue (
-  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  org_id uuid NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
-  user_id uuid NOT NULL,
-  user_email text NOT NULL,
-  event_type text NOT NULL,
-  subject text NOT NULL,
-  sent_at timestamptz,
-  created_at timestamptz NOT NULL DEFAULT now()
-);
-```
+`npm run dev` points at **production Supabase**. There is no dockerised local DB, no
+fixtures, no `supabase/seed.sql`. Set `DISABLE_EMAILS=true` in `.env.local` before you
+touch anything that sends mail, or you will email real customers' vendors from your
+laptop.
 
 ---
 
-## 3. COMPLETE FILE STRUCTURE
+## 3. Architecture in ten minutes
 
-### Root Config
-```
-next.config.ts              – ESLint/TS errors ignored, compress on
-tailwind.config.ts          – Tailwind v4
-middleware.ts               – Auth: redirect /login if no session; cookies via response.cookies.set() (NOT headers.append)
-types/index.ts              – Task, Project, Client types + STATUS_CONFIG, PRIORITY_CONFIG
-store/appStore.ts           – Zustand: toast queue, global session state
-app/globals.css             – CSS vars, dark mode overrides (55KB+). ALL color fixes go here.
-```
+### 3.1 Route groups
 
-### Auth Flow
-```
-app/login/page.tsx                     – Google OAuth + magic link
-app/auth/callback/route.ts             – Handles PKCE (magic links) + redirects to /auth/confirm for Google
-app/auth/confirm/page.tsx (NEW)        – Client-side: reads #access_token from hash, calls setSession(), then /api/auth/provision
-app/api/auth/provision/route.ts (NEW)  – Upserts public.users row after implicit OAuth flow
-app/onboarding/page.tsx                – Create org → org_members owner row → /dashboard
-```
+| Path | Layout | Notes |
+|---|---|---|
+| `app/(app)/` | `AppShell` — sidebar, header, walkthrough | The main product. 25 feature pages. |
+| `app/(msme)/msme/` | Own layout, no sidebar | MSME dashboard + super-admin, on the `msme.` subdomain |
+| `app/(partner-portal)/partners/` | Own layout | Partner referral dashboard |
+| `app/msme/` | Public | Vendor form (`form/[token]`), privacy, unsubscribed |
+| `app/msme-landing/` | Public, light-only | MSME product landing page |
+| `app/portal/[token]/` | Public | Client portal, magic link, no auth |
+| `app/page.tsx`, `professionals/`, `privacy/`, `terms/` | Public, **always light mode** | Marketing |
+| `app/api/` | — | 152 routes |
 
-**Google OAuth flow (implicit, post-fix):**
-```
-Login → Google → /auth/callback (no ?code) → /auth/confirm
-  → supabase.auth.setSession({access_token, refresh_token})  ← key fix
-  → POST /api/auth/provision  → /dashboard or /onboarding
-```
+**`app/(app)/layout.tsx`** resolves user + org + membership server-side, then renders
+`AppShell`. No membership → redirect to `/onboarding`.
+**`AppShell.tsx`** hydrates the Zustand session store and mounts `WalkthroughOverlay`,
+`Sidebar`, `Header`, `RouteLoader`.
 
-**Magic link flow (PKCE, unchanged):**
-```
-Login → email → /auth/callback?code=XXX → exchangeCodeForSession → /dashboard
-```
+### 3.2 The subdomain rewrite — read this before debugging anything MSME
 
-### App Shell
-```
-app/(app)/layout.tsx     – Loads user + org + membership. Falls back: no org → /onboarding
-app/(app)/AppShell.tsx   – Sidebar + header + Suspense(PageFallback). Trial/expired banner.
-app/(app)/loading.tsx    – Global app loader (branded spinner)
-```
+`middleware.ts:229` branches on `host.startsWith('msme.')`:
 
-### Pages & Views
+- Unauthenticated on `msme.upfloat.co/` → **rewrite** (URL stays `/`) to `/msme-landing`
+- Authenticated on `/` → redirect to `/msme` (not `/dashboard`)
+- Login redirect target on the MSME subdomain is always `/msme`
 
-**Dashboard**
-```
-app/(app)/dashboard/page.tsx           – revalidate:30, parallel fetches via Promise.allSettled
-app/(app)/dashboard/DashboardClient.tsx – Hero (glassmorphism MiniAppCards), quick actions, my tasks, projects, clients
-```
+**There are four directories containing "msme" and they are easy to confuse:**
 
-**Tasks (My Tasks)**
-```
-app/(app)/tasks/page.tsx           – Parallel fetch: my tasks + approval tasks + members + clients
-app/(app)/tasks/MyTasksView.tsx    – List + Board (default). Board cols: Overdue/Todo/Pending/Done.
-                                     Done cols: LIST_DONE_PAGE=5 collapsed by default, click to expand.
-                                     Drag to "Pending approval" → uses /approve endpoint, NOT PATCH.
-app/(app)/tasks/loading.tsx        – KanbanSkeleton (matches board layout)
-```
+| Directory | What it actually is |
+|---|---|
+| `app/(app)/msme/MsmeView.tsx` | The 3,196-line component. **No `page.tsx` here** — it is just the view. |
+| `app/(msme)/msme/page.tsx` | The page that imports and renders `MsmeView`, on the subdomain |
+| `app/msme-landing/` | Public landing page, rewritten onto `/` |
+| `app/msme/` | Public vendor-facing pages (form, privacy, unsubscribed) |
 
-**Inbox (One-time tasks)**
-```
-app/(app)/inbox/page.tsx       – Parallel fetch. Role-filtered.
-app/(app)/inbox/InboxView.tsx  – List + Board. Same approval-drag fix as MyTasksView.
-app/(app)/inbox/loading.tsx    – TaskListSkeleton
-```
+### 3.3 Data flow — the same shape on every page
 
-**Recurring Tasks**
-```
-app/(app)/recurring/page.tsx        – 4 parallel queries (was sequential, fixed). Fetches approver join.
-app/(app)/recurring/RecurringView.tsx – List + Board. Inline create has: title/freq/date/assignee/APPROVER/client.
-                                        Grid: '1fr 7rem 5rem 6rem 6rem 5rem 4.5rem' (7 cols with approver)
-app/(app)/recurring/loading.tsx     – TaskListSkeleton with column headers
-```
+1. **Server page** (`page.tsx`): `getSessionUser()` + `getActiveOrgMembership(userId)`,
+   then pass down to a `*Client.tsx` / `*View.tsx`.
+2. **Client view**: `fetch('/api/…')` inside `useEffect`/`useCallback`; render.
+3. **Mutations**: optimistic update, then PATCH.
 
-**Projects**
-```
-app/(app)/projects/page.tsx               – Filters by member_ids (strict: even admins gated, only owner sees all)
-app/(app)/projects/ProjectsView.tsx       – Card grid with client filter
-app/(app)/projects/new/NewProjectForm.tsx – Member multi-select (pill buttons). member_ids sent to API.
-app/(app)/projects/[projectId]/page.tsx   – Parallel fetch. Passes projectOwnerId to ProjectView.
-app/(app)/projects/[projectId]/ProjectView.tsx – List + Board. InlineTaskRow gets projectOwnerId → auto-fills approver.
-app/(app)/projects/[projectId]/edit/ProjectEditForm.tsx – Editable member_ids field.
-```
+⚠️ **Only ~18 files use the `patch()` helper** (`lib/http/mutate.ts`) that rolls back on
+failure. **~67 issue raw `fetch(…, { method })` with no rollback.** Do not assume rollback
+exists — check the call site.
 
-**Clients**
-```
-app/(app)/clients/page.tsx              – Client list with search
-app/(app)/clients/[clientId]/page.tsx   – Client detail: tasks + projects
-app/(app)/clients/new/NewClientForm.tsx
-app/(app)/clients/[clientId]/edit/
-```
+### 3.4 Org resolution — three helpers, two live
 
-**Calendar**
-```
-app/(app)/calendar/page.tsx       – Parallel fetch: tasks + clients + members. Enriches tasks with client.
-app/(app)/calendar/CalendarView.tsx – Member filter (pill buttons, managers only via canViewAll).
-                                      Client filter. 4 task-type filter pills. Month stats strip.
-                                      PRIORITY_BG uses rgba() colors (dark mode safe).
-```
+This is the single most important thing to get right, and the old docs got it wrong.
 
-**Approvals**
-```
-app/(app)/approvals/page.tsx        – Managers only. Parallel fetch: pending + history + clients + members.
-app/(app)/approvals/ApprovalsView.tsx – Pending table + 7-day history. Approve/Reject buttons.
-                                        All bg colors now rgba() (dark mode fixed).
+| Context | User | Membership |
+|---|---|---|
+| Server pages (`.tsx`) | `getSessionUser()` — `lib/supabase/cached.ts` | `getActiveOrgMembership(userId)` — `lib/supabase/activeOrg.ts` |
+| API routes (`route.ts`) | `getAuthUser(supabase)` — `lib/supabase/authUser.ts` | `getApiOrgMembership(supabase, userId, request, cols)` — `lib/supabase/apiActiveOrg.ts` |
+
+⚠️ **Never use `getOrgMembership()` from `lib/supabase/cached.ts`.** Zero live callers,
+kept only so old imports compile. It returns the user's *first* org by `created_at` and
+ignores the active-org cookie — it silently breaks org switching for multi-org users.
+
+The active org lives in the `upfloat_active_org` cookie. Org switching does a
+`window.location.href` hard reload, deliberately, to clear the Next router cache.
+
+### 3.5 Supabase clients
+
+| Helper | File | Use for |
+|---|---|---|
+| `createClient()` | `lib/supabase/server.ts` | Server Components, API routes (cookie session) |
+| `createClient()` | `lib/supabase/client.ts` | Client components (browser) |
+| `createAdminClient()` | `lib/supabase/admin.ts` | **Service role — bypasses RLS** |
+
+### 3.6 ⚠️ Tenant isolation is enforced in TypeScript, not in the database
+
+Most queries use `createAdminClient()` (service role, RLS bypassed) and scope rows with
+`.eq('org_id', mb.org_id)` in application code.
+
+**A single missing `.eq('org_id', …)` is a cross-tenant data leak, and the database will
+not stop it.** The audit found no route currently missing it — 152/152 authenticate — but
+there is no second line of defence. Treat every new query touching an org-scoped table as
+security-sensitive.
+
+### 3.7 API route shape
+
+Every route:
+
+```ts
+const supabase = await createClient()
+const user = await getAuthUser(supabase)
+if (!user) return NextResponse.json({ error: 'Unauthorised' }, { status: 401 })
+
+const mb = await getApiOrgMembership(supabase, user.id, request, 'org_id, role')
+if (!mb) return NextResponse.json({ error: 'No org' }, { status: 403 })
+
+const admin = createAdminClient()
+const denied = await assertCan(admin, mb.org_id, user.id, mb.role, 'clients.create')
+if (denied) return NextResponse.json({ error: denied.error }, { status: denied.status })
+
+// … query, always .eq('org_id', mb.org_id)
+if (error) return NextResponse.json(dbError(error, 'clients'), { status: 500 })
 ```
 
-**Team**
-```
-app/(app)/team/page.tsx       – Members with stats. Fetches org_members.id + permissions + org_settings.role_permissions.
-                                Passes isAdmin + rolePermissions to TeamView.
-app/(app)/team/TeamView.tsx   – Role editing via portal dropdown (position:fixed, createPortal).
-                                Permissions button (SlidersHorizontal icon, amber when overrides exist)
-                                for non-owner/admin members when isAdmin; opens UserPermissionsPanel via portal.
-                                Bulk invite (multiple emails at once).
-                                Remove member: 2-step inline confirm (no modal). Uses PATCH is_active:false.
-```
+`dbError()` returns a **plain object**, not a `NextResponse` — always wrap it. (All 152
+routes currently do.)
 
-**Settings**
-```
-app/(app)/settings/page.tsx                    – Lists sections. SettingsClient has live search.
-app/(app)/settings/SettingsClient.tsx          – Search bar. Icon bg: ${color}20 (rgba, dark safe). Hover: var(--surface-hover).
-app/(app)/settings/features/page.tsx           – Passes plan tier to FeaturesView.
-app/(app)/settings/features/FeaturesView.tsx   – PLAN GATING: pro features locked on free/starter.
-                                                  Shows 🔒 badge. Toggle blocked with toast.
-app/(app)/settings/members/MembersView.tsx     – Member management. Organisation codes card (join code + referral code).
-                                                  "Have a referral code?" card (admin-only): mono input + Apply button,
-                                                  calls POST /api/referral/apply, shows success banner.
-app/(app)/settings/members/UserPermissionsPanel.tsx – Per-member permission overrides modal.
-                                                  Fixed: createPortal to document.body, mounted guard,
-                                                  position:fixed backdrop (was trapped by parent transform).
-app/(app)/settings/billing/BillingView.tsx     – Plan display + upgrade
-app/(app)/settings/trash/TrashView.tsx         – 30-day soft delete recovery
-app/(app)/settings/appearance/AppearanceView.tsx
-app/(app)/settings/notifications/NotifView.tsx
-app/(app)/settings/permissions/PermissionsView.tsx
-app/(app)/settings/categories/CategoriesForm.tsx
-app/(app)/settings/custom-fields/CustomFieldsSettingsForm.tsx
-app/(app)/settings/tasks/TaskSettingsForm.tsx
-app/(app)/settings/organisation/OrgForm.tsx
-```
+### 3.8 Roles
 
-**Reports, Time, Import**
-```
-app/(app)/reports/page.tsx             – Plan gated (starter+). UpgradeWall shown on free.
-app/(app)/reports/ReportsFetcher.tsx   – Server component: computes trajectoryData (12 weeks), statusBreakdown,
-                                         actionItems (overdue/pending_approval/unassigned_urgent), top/bottom performers.
-                                         All from existing 90-day tasks query — zero extra DB hits.
-app/(app)/reports/ReportsCharts.tsx    – Client: 4 tabs — Overview (trajectory AreaChart + status PieChart),
-                                         Team Performance (top/bottom 3 cards + BarChart), 
-                                         Action Items (executive summarized view: grouped by assignee, urgency split, unassigned panel),
-                                         Time (existing time log).
-app/(app)/time/page.tsx                – Plan gated (starter+). UpgradeWall shown on free.
-app/(app)/import/page.tsx              – Bulk Excel import UI
-app/(app)/import/ImportView.tsx
-```
+`owner > admin > manager > member > viewer`
 
-**MSME Vendor Compliance Tracker**
-```
-app/(msme)/layout.tsx          – Forces light mode; shows MsmeLogoutButton in navbar when logged in
-app/(msme)/MsmeLogoutButton.tsx – Client: signs out via Supabase, redirects to /login?redirect=/msme
-app/(app)/msme/page.tsx        – owner/admin/manager only; redirects others to /dashboard
-app/(app)/msme/MsmeView.tsx    – Client: vendor table (add/edit/remove), Udyam form, bulk email button,
-                                  magic-link share, payment gate (Razorpay ₹99/vendor).
-                                  Excel export generates 2 sheets: "MSME Vendors" + "Email Audit Trail"
-app/api/msme/route.ts          – GET/POST/PATCH/DELETE vendors (org-scoped)
-app/api/msme/shoot/route.ts    – POST: bulk email to all vendors via Resend
-app/api/msme/pay/route.ts      – POST: Razorpay order creation for vendor report unlock
-app/api/msme/email-logs/route.ts – GET: returns all msme_email_log rows for the org (for audit export)
-app/auth/callback/route.ts     – Detects msme. subdomain host → defaults redirect to /msme not /dashboard
-```
+Owner and admin bypass all permission checks — hard-coded, not toggleable. Fine-grained
+permissions live per-org in `org_settings.role_permissions`, read server-side via
+`lib/utils/permissionGate.ts` (`DEFAULT_PERMISSIONS` is the fallback), and client-side via
+`useOrgSettings()`.
 
-**Partner Portal (org-based, legacy)**
-```
-app/(app)/partner/page.tsx        – owner only; redirects non-owners to /dashboard
-app/(app)/partner/PartnerView.tsx – Client: tier badge + progress bar, referral link copy,
-                                    5 stat cards, payout request form (min ₹500),
-                                    payout history, referred clients table, "How It Works" section
-app/api/partner/route.ts          – GET: tier, rate, stats, referred[], commissions[], payouts[]
-app/api/partner/payout/route.ts   – POST: create payout request (guard: min ₹500, no double-payout)
-```
+### 3.9 Background jobs
 
-**Standalone Partner Portal (active, at /partners/**)**
-```
-app/(partner-portal)/layout.tsx                 – Forces light mode (color-scheme + removes html.dark)
-app/(partner-portal)/partners/dashboard/page.tsx – Server: fetches partner, invites, withdrawals,
-                                                    enriches signed-up MSME invites with pack purchase
-                                                    data via users → org_members → msme_pack_payments
-app/(partner-portal)/partners/dashboard/PartnerDashboard.tsx – Client: invite form, referral links,
-                                                    Referred Users table (shows pack tier + commission
-                                                    per row), Withdraw Earnings section (balance cards,
-                                                    withdrawal form, withdrawal history table)
-app/api/partner-portal/invite/route.ts          – POST: send invite email, track invite_count
-app/api/partner-portal/withdraw/route.ts        – GET: balance (earned/available/hasPending) + history
-                                                   POST: submit withdrawal (IFSC validation, min ₹500,
-                                                   no-duplicate-pending guard)
-Tables: standalone_partners, partner_portal_invites, standalone_partner_withdrawals
-Commission: MSME sign-up ₹500 · Partner sign-up ₹1000
-Balance = earned − (requested + processing + paid withdrawals)
-```
+All async work is **Inngest** (`lib/inngest/`), 24 functions registered in
+`app/api/inngest/route.ts`. Events are `noun/verb` (`task/assigned`).
 
-### API Routes
+The load-bearing ones: `recurringSpawn` (spawns task instances daily),
+`caComplianceSpawn`, `dailyReminders`, `digestMorning`/`digestEvening`,
+`databaseBackup`, `dataRetention`.
 
-**Auth**
-```
-app/api/auth/provision/route.ts (NEW) – POST: upserts public.users after OAuth
-```
+⚠️ **Mixed timezone conventions.** 12 crons use `TZ=Asia/Kolkata`; 4 — including
+`recurringSpawn`, `caComplianceSpawn`, `dailyReminders`, `clientDocReminders` — are bare
+UTC with an IST conversion in a trailing comment (`'30 2 * * *', // 8:00 AM IST`). Both
+work. Subtract 5½ hours before editing one of the four.
 
-**Tasks**
-```
-app/api/tasks/route.ts           – GET (filtered), POST (create)
-app/api/tasks/[id]/route.ts      – GET, PATCH, DELETE (soft: sets deleted_at)
-app/api/tasks/[id]/approve/route.ts  – POST: decision=submit|approve|reject
-app/api/tasks/[id]/attachments/route.ts
-app/api/tasks/[id]/comments/route.ts
-```
+### 3.10 Email — ⚠️ the filename lies
 
-**Projects**
-```
-app/api/projects/route.ts        – GET (member_ids filtered), POST (saves member_ids)
-app/api/projects/[id]/route.ts   – PATCH (ALLOWED includes member_ids), DELETE (archive)
-```
+**`lib/email/resend.ts` is a Brevo client.** It posts to `api.brevo.com` and reads
+`BREVO_API_KEY`. It exports a `resend.emails.send(...)` facade only so the ~40 call sites
+did not change when the provider was swapped. **There is no Resend account.** The `resend`
+npm package is still in `dependencies` and never imported.
 
-**Team**
-```
-app/api/team/route.ts – GET members, POST invite (Supabase inviteUserByEmail with redirectTo=/auth/confirm),
-                        PATCH role OR is_active:false (remove). Cannot remove owner or self.
-```
+If mail is not arriving, go to **Brevo**, not Resend.
 
-**Import**
-```
-app/api/import/route.ts          – POST: parses Excel. isSampleRow() catches [SAMPLE] prefix.
-app/api/import/template/route.ts – GET: generates .xlsx with [SAMPLE] prefixed example rows.
-```
+### 3.11 File storage
 
-**Settings**
-```
-app/api/settings/features/route.ts      – GET/POST feature toggles (no plan check in API — enforced in UI)
-app/api/settings/organisation/route.ts
-app/api/settings/notifications/route.ts
-app/api/settings/tasks/route.ts
-app/api/settings/categories/route.ts
-app/api/settings/custom-fields/route.ts
-app/api/settings/permissions/route.ts
-app/api/settings/billing/route.ts
-```
-
-**Onboarding**
-```
-app/api/onboarding/route.ts            – POST: create org + owner member + default workspace.
-                                          Phone required + E.164 format validation.
-                                          Phone uniqueness check (blocks if another account has it).
-                                          One-trial-per-phone: blocks if any trialing org owner shares this phone.
-                                          Referral code applied inline if provided (3-layer anti-abuse check).
-app/api/onboarding/join-invite/route.ts – POST: add invited user to org
-```
-
-**Referral & Join**
-```
-app/api/referral/apply/route.ts        – POST: apply referral code post-signup (7 anti-abuse guards).
-                                          Guards: org age (48h), once-per-org, user-ID overlap, phone overlap,
-                                          circular ring, network ring, caller phone required.
-                                          All failures return generic "Invalid or ineligible referral code".
-app/api/org/join/route.ts              – POST: join org via 8-char join code (rate-limited: 10/5min).
-app/api/org/rotate-join-code/route.ts  – POST: owner/admin only; generates new join code.
-```
-
-### Components
-
-**Tasks**
-```
-components/tasks/TaskDetailPanel.tsx    – Centered modal. All bg colors dark-mode safe (rgba).
-components/tasks/InlineOneTimeTask.tsx  – Full inline create: assignee/co-assignees/priority/due/client/approver/attach/recurring
-components/tasks/InlineTaskRow.tsx      – Compact create row for project board. Gets projectOwnerId → pre-fills approver.
-components/tasks/InlineRecurringTask.tsx
-components/tasks/CompletionAttachModal.tsx
-components/tasks/ComplianceTaskPicker.tsx  – CA compliance task dropdown
-components/tasks/InlineCustomFields.tsx
-components/tasks/MentionTextarea.tsx
-```
-
-**UI**
-```
-components/ui/Skeleton.tsx     – Dark-mode aware. Uses var(--border). 3 variants:
-                                  Skeleton (base), SkeletonRows, TaskListSkeleton, KanbanSkeleton
-components/ui/Toast.tsx        – All colors now rgba() — works in both modes
-components/ui/Badge.tsx        – PlanBadge, RoleBadge, ProjectStatusBadge. All bg = rgba(color, 0.12)
-components/ui/UpgradeWall.tsx  – Shown when canUseFeature() returns false
-components/ui/RouteLoader.tsx  – Teal progress bar on navigation
-components/ui/NavigationProgress.tsx
-components/ui/AppLoader.tsx    – Initial hydration splash
-components/ui/DatePicker.tsx
-components/ui/KeyboardShortcuts.tsx
-```
-
-**Layout**
-```
-components/layout/Sidebar.tsx     – Dark bg (#0f172a always). Nav links. Org switcher. 
-components/layout/Header.tsx      – Search, notifications (rgba bg fixed), user menu
-components/auth/AuthErrorBoundary.tsx
-components/search/SearchModal.tsx
-components/clients/QuickAddClientModal.tsx
-components/walkthrough/WalkthroughOverlay.tsx – First-time user tour (accounts < 14 days old)
-  20-slide PPT-style walkthrough with SVG illustrations per slide. Navigates to each
-  feature page on Next. `standalone` prop renders as full page instead of modal.
-  localStorage key: planora_wt_v3_${userId}. SSR-safe.
-  Slides: welcome, tasks, board, recurring, inbox, projects, clients, calendar,
-  approvals, team, compliance, reports, msme-tracker, partner-portal, done.
-components/theme/ThemeProvider.tsx – light/dark/system. Uses localStorage.
-components/theme/ThemeToggle.tsx
-```
-
-### Lib / Utilities
-```
-lib/supabase/server.ts     – createServerClient (SSR, cookie-based)
-lib/supabase/client.ts     – createBrowserClient (flowType: 'implicit', detectSessionInUrl: true)
-lib/supabase/admin.ts      – createClient with service role key
-lib/utils/planGate.ts      – PLAN_LIMITS, effectivePlan(), canUseFeature(), isAtMemberLimit(), isAtProjectLimit()
-lib/utils/format.ts        – fmtDate, isOverdue, todayStr, fmtHours
-lib/utils/cn.ts            – className merge
-lib/hooks/useOrgSettings.ts – Client-side org settings + feature flags
-lib/inngest/client.ts      – Inngest client
-lib/inngest/functions/     – All digest-aware: onTaskAssigned, onApproval, onComment, onMemberInvited,
-                             dailyReminders (8 AM IST), digestNotifications (8:15 AM + 6 PM IST),
-                             recurringSpawn, caComplianceSpawn, trialExpiry, clientDocReminders
-lib/email/resend.ts        – Resend client + FROM address
-lib/email/send.ts          – Direct send functions (for immediate-mode orgs only)
-lib/email/gate.ts          – Email daily dedup via email_daily_log table
-lib/email/queue.ts         – getOrgNotifMode, getOrgNotifModeForUser, queueNotification, markQueueSent
-lib/email/templates/digestEmail.ts – digestEmailHtml: groups all event types into one HTML email
-lib/utils/codeGen.ts       – generateCode(), formatCode(), normaliseCode() (referral + join codes)
-lib/data/complianceTasks.ts – 69 CA compliance task definitions
-```
+Cloudflare R2 (primary) → Supabase Storage (fallback). `lib/storage/r2.ts` exports
+`R2_CONFIGURED`; every upload route checks it and falls back. Uploads work without R2 —
+they just cost egress.
 
 ---
 
-## 4. PLAN GATE SYSTEM
+## 4. Debugging the ten things most likely to break
 
-### Plan Limits (lib/utils/planGate.ts)
-```
-free:     { members: 5,  projects: 3,   features: ['tasks','clients','recurring'] }
-starter:  { members: 15, projects: 15,  features: [..., 'time_tracking','approvals','reports','custom_fields'] }
-pro:      { members: 50, projects: 100, features: [..., 'api','exports','ca_compliance','import_export'] }
-business: { members: -1, projects: -1,  features: [..., 'sso','audit'] }
-```
+### 1. A page 500s right after a deploy
+**Almost always an unapplied migration.** This is the most frequent failure mode in this
+codebase — the README lists four past incidents by name. Check whether the deploy
+references a new table or column, and run the migration. See §7.1.
 
-### Where Gates Are Enforced
+### 2. "No rows" when rows clearly exist
+PostgREST silently caps at **1000 rows**, and a long `.in()` list can blow the URL length
+and return **414**, which also reads as "no rows". Use `fetchAllRows()` and `chunk()` from
+`lib/supabase/fetchAll.ts`.
 
-| Resource | API Gate | UI Gate |
-|----------|----------|---------|
-| Members | ✅ isAtMemberLimit() in POST /api/team | ✅ Error shown |
-| Projects | ✅ isAtProjectLimit() in POST /api/projects | ✅ Error shown |
-| Reports | ✅ canUseFeature() in page.tsx | ✅ UpgradeWall |
-| Time tracking | ✅ canUseFeature() in page.tsx | ✅ UpgradeWall |
-| CA compliance | ⚠️ UI only | ✅ FeaturesView locked |
-| Import/Export | ⚠️ UI only | ✅ FeaturesView locked |
-| Custom fields | ⚠️ UI only | ✅ FeaturesView locked |
-| Tasks (count) | ❌ No hard limit | ❌ No UI gate |
-| Clients (count) | ❌ No hard limit | ❌ No UI gate |
+### 3. A background job silently sends to fewer people than expected
+Same cause, in the cron jobs. They run **across every organisation**, so their arrays grow
+with total platform size. `dailyReminders`, `msmeReminders`, `clientDocReminders` and
+`trialExpiry` all use unpaged `.in()`. No error is raised — just fewer emails.
 
-### Gaps to Address (future)
-- `POST /api/tasks` — no task count limit. Add 500 task limit on free plan.
-- `POST /api/clients` — no client count limit. Add 25 client limit on free plan.
-- `POST /api/import` — no plan check. Import should require pro.
-- Features API POST — no plan check server-side. A motivated user could call it directly.
+### 4. Org switching shows the wrong org's data
+Something used `getOrgMembership()` from `cached.ts` instead of the active-org-aware
+resolver. See §3.4.
 
-### effectivePlan() Logic
-```typescript
-// Trial expired → free
-// Cancelled/past_due → free
-// Otherwise → plan_tier value from DB
-effectivePlan({ plan_tier, status, trial_ends_at })
-```
+### 5. A 500 where you expected a 404
+Most `.single()` reads follow `const { data } = …; if (!data) return 404`, which is safe.
+`app/api/recurring/route.ts:124` does not — it passes the error to `dbError()` with a 500.
 
----
+### 6. Email not arriving
+In order: `DISABLE_EMAILS` set? → `BREVO_API_KEY` set? → **Brevo** dashboard (not Resend)
+→ Brevo's 300/day free-plan cap returns **402** and `lib/email/resend.ts` logs it →
+recipient `email_bounced` or `marketing_opt_out`? → `lib/email/gateRules.ts`.
 
-## 5. DARK MODE ARCHITECTURE
+### 7. Build passes but production breaks
+`next.config.ts` sets **`typescript: { ignoreBuildErrors: true }`** — a type error ships.
+CI (`.github/workflows/ci.yml`) runs typecheck + tests on every push and PR, which is the
+actual gate. Run `npm run typecheck && npm test` locally.
 
-### CSS Variable System (app/globals.css)
-```
-:root (light)              html.dark (dark)
---surface: #ffffff          #1e2433
---surface-subtle: #f8fafc   #161b27
---surface-hover: (none)     #252d3d
---border: #e2e8f0           #2d3748
---text-primary: #0f172a     #f1f5f9
---text-secondary: #475569   #94a3b8
---text-muted: #94a3b8       #64748b
---brand: #0d9488            #14b8a6
---brand-light: #f0fdfa      #0f2926
-```
+### 8. A client component crashes the whole page
+`InboxView` and `RecurringView` **crash SWC on ternaries** (`cond ? <X/> : null`). Use
+`&&`. This is a real, reproducible compiler bug, not superstition.
 
-### The Rule for Dark Mode Safe Colors
-```
-❌ background: '#f0fdfa'          — white box in dark mode
-✅ background: 'rgba(13,148,136,0.12)'  — works in both
+### 9. Something looks wrong only in dark mode
+There are **3,078 hardcoded hex colours** despite the "never hardcode hex" rule — mostly
+status-chip palettes in `WalkthroughOverlay`, `MsmeView`, `ReportsCharts`, `MyTasksView`.
+Effect is cosmetic (light chips on dark). Public marketing pages are **intentionally**
+light-only.
 
-❌ background: bg (from QUICK_ACTIONS array with #f5f3ff)
-✅ background: `${color}12`       — 7% opacity of brand color
-
-❌ border: '#e2e8f0'
-✅ border: 'var(--border)'
-```
-
-### Global CSS Overrides
-The last ~6000 chars of `globals.css` contain catch-all overrides for hardcoded hex values:
-```css
-html.dark [style*="background: #f5f3ff"] { background: rgba(124,58,237,0.12) !important; }
-/* ... covers all common light tints */
-```
+### 10. Nothing is in Sentry
+Sentry is wired for server, edge and client, but **every init is a no-op until
+`NEXT_PUBLIC_SENTRY_DSN` is set.** Confirm it is present in Vercel production.
 
 ---
 
-## 6. AUTH FLOW COMPLETE REFERENCE
+## 5. Known traps
 
-### New User (Google OAuth)
-```
-1. /login → signInWithOAuth({ provider: 'google', redirectTo: '/auth/callback' })
-2. Google → supabase.co/auth/v1/callback → /auth/callback (no ?code, hash only)
-3. /auth/callback → sees no ?code → redirect('/auth/confirm')
-4. /auth/confirm → supabase.auth.setSession({ access_token, refresh_token from hash })
-5. POST /api/auth/provision → upsert public.users row
-6. router.replace('/dashboard')
-7. app/(app)/layout.tsx → no org_members row → redirect('/onboarding')
-8. /onboarding → create org → org_members (owner) → /dashboard ✅
-```
+Things that will cost you an hour if nobody tells you:
 
-### Invited User (email invite)
-```
-1. Admin → POST /api/team { email, role }
-2. admin.auth.admin.inviteUserByEmail(email, { data: { invited_to_org, invited_role }, redirectTo: '/auth/confirm' })
-3. User clicks email link → /auth/confirm#access_token=...
-4. setSession() → POST /api/auth/provision
-   → provision checks user_metadata.invited_to_org → creates org_members row
-   → clears metadata
-5. router.replace('/dashboard') ✅
-```
-
-### Middleware Cookie Fix (middleware.ts)
-```typescript
-// CRITICAL: Use response.cookies.set() NOT headers.append('Set-Cookie')
-setAll(toSet) {
-  toSet.forEach(({ name, value }) => request.cookies.set(name, value))
-  response = NextResponse.next({ request })
-  toSet.forEach(({ name, value, options }) =>
-    response.cookies.set(name, value, options)  // ← this is the fix
-  )
-}
-```
+- **`lib/email/resend.ts` is Brevo.** (§3.10)
+- **Four `msme` directories.** (§3.2)
+- **`npm run lint` does not work** — ESLint is in neither dependency list, and `next lint`
+  is removed in Next 16. Typecheck + tests are the real gates.
+- **Always import `node:crypto`, never bare `'crypto'`.** The repo used to depend on
+  `crypto@1.0.1` — npm's deprecation placeholder, an empty stub — with 24 files importing
+  the bare specifier. Removed 2026-12-17; all 25 crypto importers now use `node:crypto`.
+  A bare `'crypto'` import would reintroduce the hazard, since HMAC verification on
+  payment webhooks, portal tokens and OTP hashing depends on getting the real module.
+- **`custom_fields` PATCH merges, not overwrites.** The server merges incoming keys over
+  the existing object to preserve `_ca_compliance`, `_blocked_by`, `_nil_return`.
+- **`tasks.frequency` only accepts the normalised DB enum.** Granular strings
+  (`weekly_mon`, `monthly_15`) live only in the app layer — always call
+  `normalizeFrequency()` before writing. `nextOccurrence(freq, from)` handles both.
+- **`TaskDetailPanel` is a centered modal (z-50 backdrop), not a sidebar.**
+- **Kanban approval drag** needs `POST /api/tasks/[id]/approve` with
+  `{ decision: 'submit' }` — a plain PATCH to `status` will not set `approval_status` or
+  notify the approver.
+- **Board is the default tab** in `MyTasksView`, not List.
+- **`'use client'` must be the literal first line**, before any comment or import.
+- **FK joins must be explicit:** `assignee:users!tasks_assignee_id_fkey(id, name)`.
+- **`GHOST_ADMIN_USER_ID` grants silent admin access to every org** and is hidden from
+  member lists. Nothing is logged. (§7.3)
 
 ---
 
-## 7. KEY BUGS FIXED (this session)
+## 6. Operations
 
-| Bug | Root Cause | Fix |
-|-----|-----------|-----|
-| Login loop after Google OAuth | PKCE cookie dropped cross-site | Switched to implicit flow + /auth/confirm page |
-| Kanban drag to Pending Approval not notifying approver | Plain PATCH didn't set approval_status:pending | Use /approve endpoint with decision:submit |
-| White boxes in dark mode | Hardcoded hex bg (#f0fdfa etc.) | rgba() colors + globals.css overrides |
-| Recurring page slow | 4 sequential DB queries | Promise.all (saves ~600ms) |
-| Calendar page slow | 3 sequential queries | Promise.all + enriched tasks |
-| Import sample rows imported | isSampleRow() didn't catch realistic data | [SAMPLE] prefix in template + detection |
-| Projects visible to all (wrong) | No member_ids filter | Added member_ids UUID[] column + strict filter |
-| Features page no plan lock | FeaturesView had no plan prop | Pass plan from page, lock in UI with toast |
-| Remove member missing from Team page | Only in Settings/Members | Added 2-step confirm + PATCH is_active:false |
-| Invite link fails silently (otp_expired) | /auth/confirm showed wrong error | Parse hash error params, show correct message |
-| Project view submit-for-approval required refresh | No optimistic state update in toggleDone | Read API response body; setTasks instantly |
-| Walkthrough showed to all users including existing | Used orgId localStorage key, no account age check | userCreatedAt < 7 days + per-userId key |
-| inngest security advisory (3.52.7) | Outdated dependency | Updated to 3.54.0 |
-| UserPermissionsPanel appeared inline without backdrop | Modal trapped by parent CSS transform/stacking | createPortal to document.body + position:fixed backdrop |
-| Team page role dropdown clipped at bottom of screen | position:absolute inside overflow container | Portal + position:fixed + viewport coordinate capture |
-| CA Compliance template dropdown closed instantly on click | useEffect mousedown checked ref.contains(target) — portal content is outside ref subtree, always false | Removed useEffect; backdrop onMouseDown + panel stopPropagation |
-| Digest emails sent individually per event | Assignee escalation + approver approval-digest paths called direct send functions bypassing queue | Added getOrgNotifMode check; digest → queueNotification |
-| Morning digest missed items queued by dailyReminders | Both ran at 8:00 AM IST — race condition | digestMorning shifted to 8:15 AM IST |
-| Multi-account referral farming | No phone identity anchor; multiple Google accounts = multiple trials | Phone required at signup; unique partial index on users.phone_number; 7-guard referral API |
-| Reports Action Items was raw task table (slow to scan) | Per-task list rows with no grouping | Replaced with executive grouped view: overdue by assignee (count + urgency), approval urgency split, unassigned side-by-side capacity panel |
-| Walkthrough showed generic slides with no product depth | Slides had minimal text/no illustrations | Rewrote all slides with SVG illustrations, expanded bullets, specific numbers; added MSME and Partner Portal slides |
-| MSME dark-mode form inputs | Hardcoded light bg on form fields | Replaced with rgba() and CSS vars throughout MsmeView |
+### Deploys
+Vercel, auto-deploys `main`. Preview deploys per PR. **Apply the migration before merging
+a PR that needs one** — Vercel will not wait for you.
 
----
+### Cron schedule (IST)
 
-## 8. ENVIRONMENT VARIABLES (Vercel)
+| Time | Job |
+|---|---|
+| 07:00 | `recurringSpawn` — spawns recurring task instances |
+| 07:20 | `caComplianceSpawn` |
+| 07:40 | `clientDocReminders` |
+| 08:00 | `dailyReminders` |
+| 08:15 | `digestMorning` |
+| 09:00 | `trialExpiry` · 1st of month: `monthlyDocReminders` |
+| 09:30 | `onboardingNudge` |
+| 10:00 | `msmeReminders` |
+| 10:30 Tue | `engagementEmails` — marketing |
+| 11:00 | `upgradePush` · 11:30 `reEngagement` |
+| 12:00 Mon | `weeklyUsageReport` |
+| 18:00 | `digestEvening` |
+| 03:30 | `databaseBackup` · Sun 03:00 `dataRetention` |
 
-```
-NEXT_PUBLIC_SUPABASE_URL=https://xjaybcthnneppfdgmtaq.supabase.co
-NEXT_PUBLIC_SUPABASE_ANON_KEY=eyJ...
-SUPABASE_SERVICE_ROLE_KEY=eyJ...
-NEXT_PUBLIC_APP_URL=https://sng-adwisers.com    ← CRITICAL for invite redirectTo
-RESEND_API_KEY=re_...
-FROM_EMAIL=Planora <noreply@planora.in>
-INNGEST_EVENT_KEY=...
-INNGEST_SIGNING_KEY=...
-# Sessions 18–19 additions (required for MSME + Partner Portal):
-RAZORPAY_KEY_ID=rzp_live_...
-RAZORPAY_KEY_SECRET=...
-# Cloudflare R2 for file storage (falls back to Supabase Storage if not set):
-R2_ACCOUNT_ID=...
-R2_ACCESS_KEY_ID=...
-R2_SECRET_ACCESS_KEY=...
-R2_BUCKET_NAME=...
-# AI features (optional). One key switches on all five: the Cmd+K assistant,
-# task descriptions, task suggestions, client chaser drafts, dashboard briefing.
-OPENAI_API_KEY=sk-...
-# Optional model overrides, read at request time so no deploy is needed:
-OPENAI_MODEL=gpt-6.2-sol      # the assistant
-OPENAI_MODEL_FAST=gpt-6-luna  # the four /api/ai/* features
-```
+### Health & monitoring
+- `/api/health` → `200 {status:'ok'}` or `503 {status:'degraded'}`. Point an uptime
+  monitor at it.
+- Sentry: server, edge, client. Inert without `NEXT_PUBLIC_SENTRY_DSN`.
+- `onFunctionFailed` Inngest handler catches job failures.
+
+### Backups
+`databaseBackup` runs nightly to R2 and prunes old copies. ⚠️ **The restore path has never
+been tested.** `scripts/restore-backup.ts` does not exist. A backup you cannot restore is
+a hope, not a backup — this is worth half a day.
 
 ---
 
-## 9. PERFORMANCE NOTES
+## 7. Known gaps — the honest list
 
-- All major pages use `Promise.all` or `Promise.allSettled` for parallel DB queries
-- Dashboard uses `revalidate: 30` (cached, not force-dynamic)
-- Heavy pages (tasks, inbox, recurring, calendar) use `force-dynamic`
-- Loading skeletons match actual page layout (KanbanSkeleton for board, TaskListSkeleton for list)
-- `optimizePackageImports` in next.config.ts for lucide-react, recharts, @supabase/supabase-js
+Full detail and verification SQL in [`docs/codebase-audit-2026-12.md`](docs/codebase-audit-2026-12.md).
+
+### 7.1 Migrations have no applied-state tracker — *the biggest one*
+84 `.sql` files, no sequence numbers, no ordering, **no record of what has been run**. No
+runner; each file is pasted into the Supabase SQL editor by hand. 73/84 are idempotent.
+You cannot currently determine production schema state from the repo. Audit §6 has a
+`schema_migrations` table to adopt and a drift query to run.
+
+### 7.2 `EMAIL_ACTION_SECRET` — now fails closed ✅, but **confirm it is set**
+Resolution goes through `lib/email/signingSecret.ts`, which **throws in production**
+rather than falling back to the development secret committed in this repo.
+
+Two accessors, deliberately: `signingSecret()` guards authenticity and throws;
+`ipHashSalt()` guards privacy only and degrades, so a missing secret cannot 500 the public
+lead-capture form. Absent is fatal, short only warns — a short private key is a different
+problem from a published one, and refusing on length would be a new way to break
+production for no real gain.
+
+⚠️ **This raised the stakes of a missing value.** If `EMAIL_ACTION_SECRET` is unset in
+production you will see `MissingSigningSecretError` and **task-assignment emails will
+stop**. That is the correct direction, but check Vercel before relying on it.
+
+### 7.3 Ghost admin has no audit trail
+`GHOST_ADMIN_USER_ID` gets synthetic `admin` membership in every org, hidden from member
+lists, wired into the resolvers behind every page and route. **Nothing is logged** — there
+is no way to answer "who read this firm's data, and when". For a product holding CA
+clients' financial records that is a DPDP Act 2023 exposure. On transfer, repoint the
+UUID or the previous owner keeps silent access to all customer data.
+
+### 7.4 68 dependency vulnerabilities (3 critical, 21 high)
+`next`, `@sentry/nextjs` and `protobufjs` all have criticals **with fixes available** —
+`npm audit fix` clears them. The audit verified that all three criticals are **not
+reachable** in this configuration (no `remotePatterns`, no `dangerouslyAllowSVG`, Linux
+host, no Sentry `tunnelRoute`), so this is important but not on fire.
+
+`xlsx@0.18.5` is the real one: prototype pollution + ReDoS, **no fix on npm**, and it
+parses user-uploaded spreadsheets in `app/api/import/route.ts`. Move to the SheetJS CDN
+build or migrate to `exceljs` (already a dependency).
+
+### 7.5 No test coverage of `app/`
+810 tests, all passing, **all targeting pure helpers in `lib/`**. Zero tests for 152 API
+routes and 370 app files. That is the right place to have started, but the safety net
+stops exactly where production incidents happen — auth, org scoping, payload validation.
+
+Constraint: bare Node cannot resolve the `@/` alias, so a testable module must import
+nothing (or only other import-free modules) with explicit `.ts` extensions. That is why
+coverage stops at `lib/`.
+
+### 7.6 Type safety is weaker than `tsc` exit 0 implies
+**510 `as any` casts**, 321 `: any`, 69 `any[]` — mostly around Supabase results, exactly
+where a schema change should have errored. A renamed column type-checks and fails at
+runtime.
+
+### 7.7 19 files over 1000 lines
+`CAMasterView.tsx` (3,333), `MsmeView.tsx` (3,196), `TaskDetailPanel.tsx` (2,801),
+`MyTasksView.tsx` (2,524). These are the screens that carry the product. Navigable, but
+this is where you will lose the most time.
+
+### 7.8 Smaller, open
+- ✅ **Fixed 2026-12-17:** user bug reports used to email a hardcoded personal Gmail.
+  `app/api/report-issue/route.ts` now reads `superAdminEmails()`, and the notification
+  body escapes user input via `lib/email/escapeHtml.ts`. **Set `SUPER_ADMIN_EMAIL`** — if
+  it is blank, reports are still stored and visible at `/complaints`, but nobody is
+  emailed (the route logs an error saying so).
+- `app/api/tasks/email-action/route.ts` still carries its own inline copy of the HTML
+  escape; point it at `lib/email/escapeHtml.ts` when convenient.
+- Only 8 of 57 tables have RLS in a migration file. The rest may have been set via the
+  dashboard — **cannot be settled from the repo**; run the audit §6 query.
+- `/api/storage/signed-url` treats any `issue-reports/` key as readable by any
+  authenticated user, cross-tenant.
+- No Content-Security-Policy (deliberate and documented — would break the inline theme
+  script, PostHog, Razorpay, Supabase).
+- `getOrgMembership()` in `cached.ts` is dead and should be deleted.
+- Marketing collateral (`.html`, `.xlsx`, `.csv`) sits loose in the repo root.
+
+### 7.9 Recommended order
+1. **Confirm `EMAIL_ACTION_SECRET` and `SUPER_ADMIN_EMAIL` are set in production**
+   (§7.2, §7.8) — both now fail loudly rather than silently
+2. Repoint `GHOST_ADMIN_USER_ID`; add ghost-access logging (§7.3)
+3. `npm audit fix`, then build + test (§7.4)
+4. Run the RLS and `anon`-grant queries from audit §6
+5. Adopt `schema_migrations` and back-fill (§7.1)
+
+Items 1–4 are worth doing before handing the keys to anyone.
 
 ---
 
-## 10. INNGEST FUNCTIONS (background jobs)
+## 8. Where everything else is documented
 
-```
-onTaskAssigned.ts          – Email when task assigned. Digest mode → queueNotification(task_assigned).
-onApproval.ts              – onApprovalRequested + onApprovalCompleted.
-                             Both check org notification mode; digest → queueNotification.
-onComment.ts               – onTaskCommented. Digest mode → queueNotification(task_commented).
-onMemberInvited.ts         – Email managers when member joins. Digest mode → queueNotification(member_invited).
-dailyReminders.ts          – Runs at 8:00 AM IST (2:30 UTC). 4 steps:
-                             1. Due-soon tasks (1–3 days out) → digest or sendDueSoonEmail
-                             2. Escalation (overdue by 1d) → managers AND assignee via digest or direct
-                             3. Overdue WhatsApp pings to assignee (if opted in)
-                             4. Pending approval digest to approvers → digest or sendApprovalDigestEmail
-recurringSpawn.ts          – Daily recurring task instance creation.
-caComplianceSpawn.ts       – Spawns CA compliance task instances.
-digestNotifications.ts     – digestMorning (8:15 AM IST) + digestEvening (6:00 PM IST).
-                             Fetches all pending notification_queue rows, groups by org → user,
-                             sends ONE email per user per slot containing ALL pending items grouped by event type.
-                             digestMorning intentionally runs at 8:15 (not 8:00) to let dailyReminders
-                             finish queueing before the flush.
-trialExpiry.ts             – Handles trial expiry notifications/status changes.
-clientDocReminders.ts      – Client document reminders.
-```
+| File | Covers |
+|---|---|
+| [`CLAUDE.md`](CLAUDE.md) | Working conventions, critical rules, module map — **read first** |
+| [`docs/codebase-audit-2026-12.md`](docs/codebase-audit-2026-12.md) | Full audit, verification SQL, prioritised fixes |
+| [`.env.example`](.env.example) | All 48 env vars, required/optional, what breaks without each |
+| [`ACCOUNT_TRANSFER_GUIDE.md`](ACCOUNT_TRANSFER_GUIDE.md) | Moving accounts, domains, billing to a new owner |
+| [`supabase/migrations/README.md`](supabase/migrations/README.md) | How to apply migrations; past drift incidents |
+| [`docs/partner-msme-flow.md`](docs/partner-msme-flow.md) | Partner referral + MSME commission flow |
+| [`docs/assistant.md`](docs/assistant.md) | Cmd+K AI assistant |
+| [`docs/app-wide-write-audit.md`](docs/app-wide-write-audit.md) | Earlier mutation-path audit |
+| [`docs/task-editing-audit.md`](docs/task-editing-audit.md) | Earlier task-editing audit |
+| [`AI_CONTEXT_CODEBASE.md`](AI_CONTEXT_CODEBASE.md) | ⚠️ Historical bug log by session. Useful archaeology, **stale as current-state reference** |
+| [`RAZORPAY_WHATSAPP_INTEGRATION.md`](RAZORPAY_WHATSAPP_INTEGRATION.md) | Payments + WhatsApp |
 
-### Digest Email Architecture
-```
-notification_queue table → digestNotifications.ts (flushes twice daily)
-                         → digestEmailHtml template (groups by event_type)
-                         → ONE email per user per slot
-
-All event handlers check getOrgNotifMode() FIRST:
-  'digest'    → queueNotification({ orgId, userId, userEmail, eventType, subject })
-  'immediate' → direct sendXxxEmail() call (behind acquireEmailSlot for daily dedup)
-
-Default mode (no org_feature_settings record) = 'digest'
-```
+**The comments in the code are the best documentation in this project.** Several files
+carry a full post-mortem of the bug that motivated them —
+`app/api/health/route.ts`, `close_anon_grants_on_rls_disabled_tables.sql` and
+`.github/workflows/ci.yml` are worth reading as orientation. When a comment and a document
+disagree, trust the comment.
 
 ---
+
+*Rewritten 2026-12-17. The previous version was organised as a session-by-session
+changelog and was six months stale; that history now lives in `AI_CONTEXT_CODEBASE.md`.*

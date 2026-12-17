@@ -7,13 +7,20 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Commands
 
 ```bash
-npm run dev      # Start dev server (localhost:3000)
-npm run build    # Production build
-npm run lint     # ESLint
-npx tsc --noEmit --skipLibCheck   # Type-check without emitting
+npm run dev        # Start dev server (localhost:3000)
+npm run build      # Production build
+npm run typecheck  # tsc --noEmit --skipLibCheck
+npm test           # node --experimental-strip-types --test "tests/**/*.test.ts"
 ```
 
-No test suite is configured. TypeScript + lint are the only static checks.
+**`npm run lint` does not work.** ESLint is in neither `dependencies` nor
+`devDependencies`, so the script fails with "ESLint must be installed" — and `next lint`
+is deprecated and removed in Next 16. The real static gates are **typecheck + tests**,
+which `.github/workflows/ci.yml` runs on every push and PR.
+
+`next.config.ts` sets `typescript.ignoreBuildErrors` and `eslint.ignoreDuringBuilds` to
+`true`, so **a type error does not fail the build — it ships.** CI is the gate instead.
+Always run `npm run typecheck && npm test` before pushing.
 
 ---
 
@@ -37,8 +44,20 @@ No test suite is configured. TypeScript + lint are the only static checks.
 ### Data Flow Pattern
 
 Every page follows the same pattern:
-1. **Server page** (`page.tsx`) — calls `getSessionUser()` + `getOrgMembership()` from `lib/supabase/cached.ts` (React `cache()` deduplicates across layout + page), then passes data to a `*Client.tsx` or `*View.tsx`.
-2. **Client view** — fetches additional data via `fetch('/api/...')` inside `useEffect`/`useCallback`. All mutations are optimistic — update local state first, then PATCH the API, roll back on failure via a `rollback` callback passed to the `patch()` helper.
+1. **Server page** (`page.tsx`) — calls `getSessionUser()` from `lib/supabase/cached.ts` + `getActiveOrgMembership(userId)` from `lib/supabase/activeOrg.ts` (React `cache()` deduplicates across layout + page), then passes data to a `*Client.tsx` or `*View.tsx`.
+2. **Client view** — fetches additional data via `fetch('/api/...')` inside `useEffect`/`useCallback`. Mutations are optimistic where the view uses the `patch()` helper from `lib/http/mutate.ts` — update local state first, then PATCH the API, roll back on failure via the `rollback` callback. **Only ~18 files use the helper; ~67 issue raw `fetch(…, { method })` with no rollback.** Check the call site before assuming.
+
+**Which org-membership resolver to use** — there are three, and only two are live:
+
+| Context | User | Membership |
+|---|---|---|
+| Server pages (`.tsx`) | `getSessionUser()` — `supabase/cached.ts` | `getActiveOrgMembership(userId)` — `supabase/activeOrg.ts` |
+| API routes (`route.ts`) | `getAuthUser(supabase)` — `supabase/authUser.ts` | `getApiOrgMembership(supabase, userId, request, cols)` — `supabase/apiActiveOrg.ts` |
+
+⚠️ **Never use `getOrgMembership()` from `lib/supabase/cached.ts`.** It has zero live
+callers and is kept only so old imports compile. It returns the user's *first* org by
+`created_at` and ignores the active-org cookie, so it silently breaks org switching for
+every multi-org user.
 
 ### Supabase Client Selection
 
