@@ -32,6 +32,9 @@ yarn-error.log*
 
 # env files (can opt-in for committing if needed)
 .env*
+# ...except the template, which holds no secrets and is what a new developer
+# copies to .env.local on day one. Without this negation `.env*` swallows it.
+!.env.example
 
 # vercel
 .vercel

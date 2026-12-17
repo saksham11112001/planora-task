@@ -141,28 +141,56 @@ sng-adwisers.com is deployed on Vercel.
 
 ---
 
-## Step 5 — Resend (Transactional Email)
+## Step 5 — Brevo (Transactional Email)
 
-Planora sends emails (complaints notifications, team invites, compliance alerts) via Resend.
+> ⚠️ **This step used to say Resend. The provider is Brevo (formerly Sendinblue).**
+> `lib/email/resend.ts` kept its old filename and still exports a `resend.emails.send(...)`
+> facade, but it posts to `api.brevo.com` and reads `BREVO_API_KEY`. **There is no Resend
+> account to transfer.** The `resend` npm package is still in `package.json` but is never
+> imported.
 
-### 5a. Add new email to the Resend account
+All outbound mail goes through Brevo — team invites, compliance alerts, digests, task
+reminders, MSME vendor chasers, and marketing.
 
-1. Log in to [resend.com](https://resend.com) with the old email.
-2. **Account Settings** → **Team** → **Invite**.
-3. Enter the new email with **Admin** role.
+### 5a. Add new email to the Brevo account
+
+1. Log in to [app.brevo.com](https://app.brevo.com) with the old email.
+2. **Settings** → **Users** → **Invite a user**, with full/admin rights.
 
 ### 5b. Transfer ownership
 
-1. Accept invite from new email.
-2. Old account: Settings → Team → promote new email to **Owner**.
-3. Remove old email.
+1. Accept the invite from the new email.
+2. Old account: **Settings** → **Users** → make the new email the account owner.
+3. Remove the old email once the new one is confirmed working.
 
-### 5c. Verify domain is still verified
+### 5c. Verify the sending domain
 
-1. Resend → **Domains** → confirm `sng-adwisers.com` or whatever sending domain is still **Verified**.
-2. If it shows as unverified, re-add the DNS records (they're in the Resend dashboard → Domains → the domain → DNS records).
+1. Brevo → **Senders, Domains & Dedicated IPs** → **Domains**.
+2. Confirm `upfloat.co` is still authenticated (SPF, DKIM, DMARC all green).
+3. If it shows unauthenticated, re-add the DNS records shown there at the registrar.
 
-> **API keys stay the same** — no env var change needed.
+### 5d. Rotate the API key
+
+1. Brevo → **SMTP & API** → **API Keys** → generate a new key.
+2. Update `BREVO_API_KEY` in Vercel (all environments) and redeploy.
+3. Delete the old key.
+
+### 5e. Re-point the bounce webhook
+
+1. Brevo → **Transactional** → **Settings** → **Webhooks**.
+2. Confirm the URL is `https://upfloat.co/api/msme/bounce-webhook`.
+3. Confirm `BREVO_WEBHOOK_SECRET` in Vercel matches.
+
+> **Watch the free-plan cap.** Brevo's free tier allows 300 emails/day and returns **402**
+> once exhausted — `lib/email/resend.ts` logs this explicitly. If mail stops mid-morning,
+> check the quota before debugging code.
+
+### 5f. Leave `MARKETING_FROM_EMAIL` unset
+
+Bulk marketing has its own sender identity so a campaign complaint cannot damage
+deliverability of the transactional mail that chases customers' vendors. It falls back to
+`FROM_EMAIL` when unset. **Keep it unset** until the new owner has a marketing subdomain
+with SPF/DKIM/DMARC published and warmed up.
 
 ---
 
@@ -216,31 +244,20 @@ R2 holds uploaded attachments, compliance documents, and images.
 
 ---
 
-## Step 8 — Cashfree (MSME Payments)
+## Step 8 — Cashfree — ⚠️ NOT APPLICABLE, SKIP
 
-Cashfree handles UPI payments for MSME Vendor Tracker packs.
-
-### 8a. Transfer Cashfree account
-
-1. Log into [merchant.cashfree.com](https://merchant.cashfree.com).
-2. **Settings** → **Account** → update the registered email.
-3. Or create a new Cashfree merchant account with the new email and re-KYC.
-
-### 8b. Get new API credentials
-
-1. Cashfree Dashboard → **Developers** → **API Keys**.
-2. Copy `App ID` and `Secret Key` (Production).
-3. Update `CASHFREE_APP_ID` and `CASHFREE_SECRET_KEY` in Vercel.
-
-### 8c. Verify webhook
-
-1. Cashfree → **Developers** → **Webhooks**.
-2. Confirm webhook URL: `https://sng-adwisers.com/api/msme/webhook`
-3. Re-add if missing.
+> **Cashfree is not used.** Grepped the entire codebase on 2026-12-17: there is **no
+> reference to Cashfree anywhere**, and no `CASHFREE_*` environment variable is read by
+> any file. This step described a planned integration that was never shipped, or one since
+> removed.
+>
+> **Razorpay is the only payment provider** — including for MSME pack purchases. See
+> Step 9. If a Cashfree merchant account exists, it is unused by this application and can
+> be closed independently.
 
 ---
 
-## Step 9 — Razorpay (Payments — legacy)
+## Step 9 — Razorpay (Payments — all of it, including MSME)
 
 Razorpay accounts are KYC-linked to the business entity. This is the most involved step.
 
@@ -340,26 +357,75 @@ After repo transfer, Vercel's GitHub connection may break:
 
 ---
 
-## Step 12 — Admin Email Hardcoded in the App
+## Step 12 — Identities baked into the app
 
-Search the codebase for hardcoded admin emails and update them:
+Re-verified 2026-12-17. **Most of this step is already done** — the complaints routes now
+resolve the admin via `isSuperAdminEmail()` from `lib/utils/superAdmin.ts`, reading the
+comma-separated `SUPER_ADMIN_EMAIL` env var. Set that in Vercel and those are handled.
 
-```bash
-grep -r "saksham.gpt2001@gmail.com" --include="*.ts" --include="*.tsx"
+### 12a. ⚠️ `GHOST_ADMIN_USER_ID` — do this first
+
+The Supabase auth UUID in this variable gets synthetic **`admin` membership in every
+organisation**, and `app/api/team/route.ts` hides it from member lists so customers cannot
+see it. Nothing is logged when it is used.
+
+**If this is not repointed, the previous owner retains silent read access to every
+customer's data after the transfer.** This is the single most important step in this guide.
+
+1. Vercel → Environment Variables → set `GHOST_ADMIN_USER_ID` to the **new** owner's
+   Supabase auth UUID (Supabase → Authentication → Users), or clear it to disable the
+   capability entirely.
+2. Redeploy. It is read at request time, so nothing works until a deploy lands.
+
+### 12b. ⚠️ `EMAIL_ACTION_SECRET` — it must be set, or task emails stop
+
+As of 2026-12-17 the app **refuses to sign** when this is missing in production, instead
+of falling back to a development secret committed in this repo. That is the safe
+direction, but it means an unset value is now an outage rather than a quiet
+vulnerability: `MissingSigningSecretError` is thrown and task-assignment emails fail.
+
+1. Confirm `EMAIL_ACTION_SECRET` exists in Vercel for **Production** (and Preview).
+2. Rotate it on transfer: `openssl rand -base64 32`.
+
+Rotating invalidates action links in already-sent emails up to 7 days old. Recipients see
+the error page and can still act in the app — acceptable.
+
+### 12c. ⚠️ `SUPER_ADMIN_EMAIL` — it is now who receives user bug reports
+
+`app/api/report-issue/route.ts` used to email a hardcoded personal Gmail. It now reads
+`superAdminEmails()`. **If `SUPER_ADMIN_EMAIL` is blank, nobody is emailed** — the report
+is still stored in `issue_reports` and visible at `/complaints`, and the route logs an
+error naming the report id, but no notification goes out.
+
+Set it to the new owner's address (comma-separated for several people). The same variable
+gates every `/api/admin/*` route and the complaints dashboard, so it is needed regardless.
+
+Verify no personal address survives anywhere in the application code:
+
+```powershell
+Select-String -Path app,lib,components -Include *.ts,*.tsx -Pattern "gmail\.com" -Recurse
 ```
 
-Files that need updating:
-- `app/(app)/complaints/page.tsx` line 5 — `const ADMIN_EMAIL`
-- `app/api/admin/complaints/route.ts` line 5
-- `app/api/admin/complaints/[id]/route.ts` line 5
-- `app/api/report-issue/route.ts` — `to: ['saksham.gpt2001@gmail.com']`
-- `n8n-flows/03-community-operations.json` — all `saksham.gpt2001@gmail.com` references
+### 12d. n8n flows
 
-**Better long-term fix:** Move the admin email to an environment variable:
-```env
-ADMIN_EMAIL=saksham@sngadvisers.com
-```
-Then read it with `process.env.ADMIN_EMAIL` in the route files.
+These four still contain the old address. They are marketing/content automation, not part
+of the app, so they are only relevant if the new owner keeps them running:
+
+- `n8n-flows/01-content-generation.json`
+- `n8n-flows/03-community-operations.json`
+- `n8n-flows/04-video-generation.json`
+- `n8n-flows/05-launch-video.json`
+
+### 12e. Secrets to rotate on transfer
+
+All in Vercel → Environment Variables. See [`.env.example`](.env.example) for what each
+one does:
+
+`SUPABASE_SERVICE_ROLE_KEY` · `EMAIL_ACTION_SECRET` · `CRON_SECRET` ·
+`MSME_INTERNAL_SECRET` · `NOTICE_INGEST_SECRET` · `BREVO_API_KEY` ·
+`BREVO_WEBHOOK_SECRET` · `RAZORPAY_KEY_SECRET` · `RAZORPAY_WEBHOOK_SECRET` ·
+`R2_SECRET_ACCESS_KEY` · `OPENAI_API_KEY` · `UPSTASH_REDIS_REST_TOKEN` ·
+`INNGEST_SIGNING_KEY` · `MSG91_AUTH_KEY` · `GSTIN_API_KEY`
 
 ---
 

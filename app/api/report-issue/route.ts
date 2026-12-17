@@ -3,6 +3,8 @@ import { createClient }            from '@/lib/supabase/server'
 import { NextResponse }            from 'next/server'
 import { uploadToR2, r2SignedUrl, R2_CONFIGURED } from '@/lib/storage/r2'
 import { resend, FROM }            from '@/lib/email/resend'
+import { superAdminEmails }        from '@/lib/utils/superAdmin'
+import { escapeHtml }              from '@/lib/email/escapeHtml'
 
 const MAX_REPORT_SIZE = 10 * 1024 * 1024 // 10 MB total for issue reports
 
@@ -77,24 +79,55 @@ export async function POST(req: Request) {
     const reportId  = inserted?.id ?? 'unknown'
     const userEmail = user?.email ?? 'Anonymous'
     const pageLabel = url ? url.replace(/^https?:\/\/[^/]+/, '') || '/' : 'unknown page'
+
+    // Recipients come from SUPER_ADMIN_EMAIL, not a hardcoded address.
+    //
+    // This used to be a single hardcoded personal Gmail address. On any handover
+    // the new owner would have received no user complaints at all, and had no
+    // way to notice: the report is still written to `issue_reports`, so nothing
+    // is lost — nobody is told. superAdminEmails() is the same source every
+    // other admin surface already gates on.
+    //
+    // (The old address is deliberately not written out here. ACCOUNT_TRANSFER_GUIDE
+    //  tells the next owner to grep for it, and a mention in a comment would read
+    //  as one more place still to change.)
+    const recipients = superAdminEmails()
+    if (recipients.length === 0) {
+      // Loud, because silence is the failure mode this replaced. The report is
+      // already persisted; only the notification is skipped.
+      console.error(
+        `[report-issue] SUPER_ADMIN_EMAIL is not set — nobody was notified of report ${reportId}. ` +
+        `It is stored in issue_reports and visible at /complaints.`,
+      )
+      return NextResponse.json({ ok: true })
+    }
+
+    // Every interpolated value below is user-controlled (reporter address, the
+    // message they typed, the page URL). Unescaped, a report containing markup
+    // renders as markup in the admin's inbox.
+    const safeMessage = escapeHtml(message.trim()) || '(no message — attachments only)'
+    const safeEmail   = escapeHtml(userEmail)
+    const safePage    = escapeHtml(pageLabel)
+    const safeUrl     = escapeHtml(url || 'not captured')
+
     resend.emails.send({
       from:    FROM,
-      to:      ['saksham.gpt2001@gmail.com'],
+      to:      recipients,
       subject: `🚨 New complaint — ${pageLabel}`,
       html: `
         <div style="font-family:sans-serif;max-width:600px;margin:0 auto">
           <h2 style="color:#dc2626;margin-bottom:4px">New Issue Report</h2>
           <p style="color:#64748b;margin-top:0;font-size:13px">Filed at ${new Date().toLocaleString('en-IN',{timeZone:'Asia/Kolkata'})} IST</p>
           <table style="width:100%;border-collapse:collapse;margin:16px 0;font-size:14px">
-            <tr><td style="padding:8px 0;color:#64748b;width:120px">Reporter</td><td style="padding:8px 0;font-weight:600">${userEmail}</td></tr>
-            <tr><td style="padding:8px 0;color:#64748b">Page</td><td style="padding:8px 0;font-family:monospace;color:#0d9488">${pageLabel}</td></tr>
-            <tr><td style="padding:8px 0;color:#64748b">Full URL</td><td style="padding:8px 0;font-size:12px;color:#94a3b8">${url || 'not captured'}</td></tr>
-            <tr><td style="padding:8px 0;color:#64748b">Report ID</td><td style="padding:8px 0;font-size:12px;color:#94a3b8">${reportId}</td></tr>
+            <tr><td style="padding:8px 0;color:#64748b;width:120px">Reporter</td><td style="padding:8px 0;font-weight:600">${safeEmail}</td></tr>
+            <tr><td style="padding:8px 0;color:#64748b">Page</td><td style="padding:8px 0;font-family:monospace;color:#0d9488">${safePage}</td></tr>
+            <tr><td style="padding:8px 0;color:#64748b">Full URL</td><td style="padding:8px 0;font-size:12px;color:#94a3b8">${safeUrl}</td></tr>
+            <tr><td style="padding:8px 0;color:#64748b">Report ID</td><td style="padding:8px 0;font-size:12px;color:#94a3b8">${escapeHtml(reportId)}</td></tr>
           </table>
           <div style="background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:16px;margin:16px 0">
-            <p style="margin:0;font-size:14px;color:#1e293b;white-space:pre-wrap">${message.trim() || '(no message — attachments only)'}</p>
+            <p style="margin:0;font-size:14px;color:#1e293b;white-space:pre-wrap">${safeMessage}</p>
           </div>
-          ${attachmentUrls.length > 0 ? `<p style="font-size:13px;color:#64748b">${attachmentUrls.length} attachment(s): ${attachmentUrls.map((u,i)=>`<a href="${u}">File ${i+1}</a>`).join(' · ')}</p>` : ''}
+          ${attachmentUrls.length > 0 ? `<p style="font-size:13px;color:#64748b">${attachmentUrls.length} attachment(s): ${attachmentUrls.map((u,i)=>`<a href="${escapeHtml(u)}">File ${i+1}</a>`).join(' · ')}</p>` : ''}
           <a href="https://upfloat.co/complaints" style="display:inline-block;margin-top:8px;padding:12px 24px;background:#0d9488;color:#fff;text-decoration:none;border-radius:8px;font-weight:600;font-size:14px">View in Complaints Dashboard →</a>
         </div>
       `,

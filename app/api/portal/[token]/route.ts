@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient }         from '@/lib/supabase/admin'
-import crypto                        from 'crypto'
+import crypto                        from 'node:crypto'
 
 export const maxDuration = 30 // seconds — portal has multiple queries
 

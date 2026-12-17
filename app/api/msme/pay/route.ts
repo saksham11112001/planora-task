@@ -30,7 +30,7 @@ function resolveFinancialYear(raw: unknown): string | null {
   return isValidFinancialYear(raw) && allowed.includes(raw) ? raw : null
 }
 import { sendInvoiceEmail }         from '@/lib/email/send'
-import crypto                       from 'crypto'
+import crypto                       from 'node:crypto'
 
 const RZP_KEY_ID     = process.env.RAZORPAY_KEY_ID
 const RZP_KEY_SECRET = process.env.RAZORPAY_KEY_SECRET

@@ -1,7 +1,7 @@
 export const dynamic = 'force-dynamic'
 import { createAdminClient }  from '@/lib/supabase/admin'
 import { PortalView }         from './PortalView'
-import crypto                 from 'crypto'
+import crypto                 from 'node:crypto'
 import type { Metadata }      from 'next'
 
 export const metadata: Metadata = { title: 'Client Portal — upFloat' }

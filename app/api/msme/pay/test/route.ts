@@ -14,7 +14,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient }              from '@/lib/supabase/server'
 import { getAuthUser }               from '@/lib/supabase/authUser'
 import { isSuperAdminEmail }          from '@/lib/utils/superAdmin'
-import crypto                        from 'crypto'
+import crypto                        from 'node:crypto'
 
 const RZP_KEY_ID     = process.env.RAZORPAY_KEY_ID
 const RZP_KEY_SECRET = process.env.RAZORPAY_KEY_SECRET

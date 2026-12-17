@@ -13,7 +13,7 @@ import {
 import { buildDeclarationFields }    from '@/lib/msme/declarationInput'
 import { isMsmeStorageUrl }          from '@/lib/msme/storageUrl'
 import { friendlyError }             from '@/lib/api-error'
-import crypto                        from 'crypto'
+import crypto                        from 'node:crypto'
 
 const TOKEN_COLS = 'id, vendor_id, org_id, expires_at, used_at, period_end, created_at'
 

@@ -11,7 +11,8 @@ import { createAdminClient }  from '@/lib/supabase/admin'
 import { checkRateLimit }     from '@/lib/utils/rateLimit'
 import { dbError }            from '@/lib/api-error'
 import { str, LIMITS, normaliseEmail, isValidEmail } from '@/lib/marketing/leadInput'
-import crypto                 from 'crypto'
+import { ipHashSalt }         from '@/lib/email/signingSecret'
+import crypto                 from 'node:crypto'
 
 const MAX_PER_HOUR = 5
 const WINDOW_MS    = 60 * 60 * 1000
@@ -22,8 +23,9 @@ const WINDOW_MS    = 60 * 60 * 1000
  *  form, impossible to read back into an IP. Salted because unsalted IPv4
  *  hashes are trivially reversible — the whole space is four billion entries. */
 function hashIp(ip: string): string {
-  const salt = process.env.EMAIL_ACTION_SECRET ?? 'upfloat-email-action-dev-secret'
-  return crypto.createHmac('sha256', salt).update(`lead-ip:${ip}`).digest('base64url').slice(0, 22)
+  // ipHashSalt(), not signingSecret(): this salt authenticates nothing, so a
+  // missing secret must not 500 a public form. See lib/email/signingSecret.ts.
+  return crypto.createHmac('sha256', ipHashSalt()).update(`lead-ip:${ip}`).digest('base64url').slice(0, 22)
 }
 
 function clientIp(req: NextRequest): string {

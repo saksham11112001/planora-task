@@ -5,7 +5,7 @@ import { createAdminClient }         from '@/lib/supabase/admin'
 import { currentPeriod, isValidPeriodEnd } from '@/lib/msme/periods'
 import { msmeToday }            from '@/lib/msme/today'
 import { getDeclaration }            from '@/lib/msme/declarations'
-import crypto                        from 'crypto'
+import crypto                        from 'node:crypto'
 
 export async function POST(req: NextRequest) {
   const secret         = req.headers.get('x-msme-internal-secret') ?? ''

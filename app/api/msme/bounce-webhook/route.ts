@@ -13,7 +13,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient }        from '@/lib/supabase/admin'
 import { classifyBounce }           from '@/lib/msme/bounceKind'
 import type { BounceKind }          from '@/lib/msme/bounceKind'
-import crypto                       from 'crypto'
+import crypto                       from 'node:crypto'
 
 const BOUNCE_EVENTS = new Set(['hard_bounce', 'soft_bounce', 'spam', 'invalid_email'])
 const OPEN_EVENTS   = new Set(['opened', 'unique_opened', 'proxy_open'])

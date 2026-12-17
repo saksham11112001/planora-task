@@ -1,4 +1,5 @@
-import crypto from 'crypto'
+import crypto from 'node:crypto'
+import { signingSecret } from './signingSecret'
 
 // 7-day expiry for email action tokens
 const EXPIRY_MS = 7 * 24 * 60 * 60 * 1000
@@ -12,8 +13,13 @@ interface TokenPayload {
   exp:    number
 }
 
+// Throws in production when EMAIL_ACTION_SECRET is unset — see signingSecret.ts.
+// Both directions fail closed, which is the point:
+//   verifyActionToken  → /api/tasks/email-action catches and shows the error page
+//   generateActionToken → the send fails loudly, rather than mailing a button
+//                         anyone who read this repo could forge
 function secret() {
-  return process.env.EMAIL_ACTION_SECRET ?? 'upfloat-email-action-dev-secret'
+  return signingSecret('a task email-action link')
 }
 
 function b64url(s: string) {

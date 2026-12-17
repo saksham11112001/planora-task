@@ -13,7 +13,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient }         from '@/lib/supabase/admin'
 import { getPackByTier, isValidFinancialYear, financialYearOf } from '@/lib/msme/packs'
 import { grantYearPack } from '@/lib/msme/packGrant'
-import crypto                        from 'crypto'
+import crypto                        from 'node:crypto'
 
 const WEBHOOK_SECRET = process.env.RAZORPAY_WEBHOOK_SECRET
 

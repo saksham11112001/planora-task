@@ -7,7 +7,7 @@ import { getAuthUser } from '@/lib/supabase/authUser'
 import { createAdminClient }  from '@/lib/supabase/admin'
 import { NextResponse }       from 'next/server'
 import type { NextRequest }   from 'next/server'
-import { createHmac }         from 'crypto'
+import { createHmac }         from 'node:crypto'
 import { getApiOrgMembership } from '@/lib/supabase/apiActiveOrg'
 import { sendInvoiceEmail }   from '@/lib/email/send'
 

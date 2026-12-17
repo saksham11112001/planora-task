@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient }             from '@/lib/supabase/server'
 import { createAdminClient }        from '@/lib/supabase/admin'
-import { createHash }               from 'crypto'
+import { createHash }               from 'node:crypto'
 
 const MAX_ATTEMPTS = 5
 
