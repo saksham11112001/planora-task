@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse }             from 'next/server'
 import { createAdminClient }                     from '@/lib/supabase/admin'
-import crypto                                    from 'crypto'
+import crypto                                    from 'node:crypto'
 import { uploadToR2, r2SignedUrl, R2_CONFIGURED } from '@/lib/storage/r2'
 
 export const maxDuration = 60 // seconds — file upload to storage can be slow

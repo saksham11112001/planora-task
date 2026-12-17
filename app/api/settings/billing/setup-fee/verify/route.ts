@@ -2,7 +2,7 @@ import { createClient }   from '@/lib/supabase/server'
 import { getAuthUser } from '@/lib/supabase/authUser'
 import { NextResponse }    from 'next/server'
 import type { NextRequest } from 'next/server'
-import { createHmac }      from 'crypto'
+import { createHmac }      from 'node:crypto'
 import { dbError }         from '@/lib/api-error'
 import { getApiOrgMembership } from '@/lib/supabase/apiActiveOrg'
 

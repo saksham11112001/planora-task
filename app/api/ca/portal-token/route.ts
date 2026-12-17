@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient }              from '@/lib/supabase/server'
 import { getAuthUser } from '@/lib/supabase/authUser'
 import { createAdminClient }         from '@/lib/supabase/admin'
-import crypto                        from 'crypto'
+import crypto                        from 'node:crypto'
 import { getApiOrgMembership }       from '@/lib/supabase/apiActiveOrg'
 
 const APP_URL = process.env.NEXT_PUBLIC_APP_URL ?? 'https://upfloat.co'

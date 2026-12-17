@@ -10,7 +10,7 @@ import { currentPeriod, isValidPeriodEnd, describePeriod } from '@/lib/msme/peri
 import { msmeToday }            from '@/lib/msme/today'
 import { ensureDeclaration, getPreviousDeclaration, syncVendorMirror } from '@/lib/msme/declarations'
 import { decideSend, sendSkipText } from '@/lib/msme/sendEligibility'
-import crypto                       from 'crypto'
+import crypto                       from 'node:crypto'
 
 const APP_URL = process.env.NEXT_PUBLIC_APP_URL ?? 'https://upfloat.co'
 

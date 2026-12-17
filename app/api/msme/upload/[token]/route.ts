@@ -4,7 +4,7 @@ import { createAdminClient }         from '@/lib/supabase/admin'
 import { uploadToR2, R2_CONFIGURED, R2_BUCKET } from '@/lib/storage/r2'
 import { currentPeriod, isValidPeriodEnd } from '@/lib/msme/periods'
 import { ensureDeclaration, syncVendorMirror } from '@/lib/msme/declarations'
-import crypto                        from 'crypto'
+import crypto                        from 'node:crypto'
 
 // 4 MB, not 5.
 //

@@ -20,7 +20,7 @@
 // on POST, which no scanner issues.
 import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient }         from '@/lib/supabase/admin'
-import crypto                        from 'crypto'
+import crypto                        from 'node:crypto'
 
 const APP_URL = process.env.NEXT_PUBLIC_APP_URL ?? 'https://upfloat.co'
 

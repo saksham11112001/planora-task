@@ -3,7 +3,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient }         from '@/lib/supabase/admin'
 import { R2_CONFIGURED, r2PresignedPutUrl } from '@/lib/storage/r2'
-import crypto                        from 'crypto'
+import crypto                        from 'node:crypto'
 
 const MAX_SIZE = 20 * 1024 * 1024
 

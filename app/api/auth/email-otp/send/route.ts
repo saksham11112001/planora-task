@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient }             from '@/lib/supabase/server'
 import { createAdminClient }        from '@/lib/supabase/admin'
 import { resend, FROM }             from '@/lib/email/resend'
-import { createHash, randomBytes }  from 'crypto'
+import { createHash, randomBytes }  from 'node:crypto'
 
 const OTP_EXPIRY_MS        = 10 * 60 * 1000 // 10 minutes
 const MIN_RESEND_INTERVAL  = 60 * 1000       // 60 seconds between resends

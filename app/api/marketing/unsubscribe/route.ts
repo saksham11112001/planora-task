@@ -27,7 +27,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient }         from '@/lib/supabase/admin'
 import { marketingUnsubSig }         from '@/lib/email/marketingToken'
-import crypto                        from 'crypto'
+import crypto                        from 'node:crypto'
 
 const HTML = { 'Content-Type': 'text/html; charset=utf-8' } as const
 

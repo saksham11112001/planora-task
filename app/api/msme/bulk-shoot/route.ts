@@ -14,7 +14,7 @@ import { msmeToday }            from '@/lib/msme/today'
 import { ensureDeclarations, getPreviousDeclarations } from '@/lib/msme/declarations'
 import { planSends, sendSkipText }  from '@/lib/msme/sendEligibility'
 import { chunk }                    from '@/lib/supabase/fetchAll'
-import crypto                       from 'crypto'
+import crypto                       from 'node:crypto'
 
 const APP_URL = process.env.NEXT_PUBLIC_APP_URL ?? 'https://upfloat.co'
 
