@@ -32,12 +32,41 @@ export async function POST(request: NextRequest) {
   const subId   = payload?.subscription?.entity?.id
   const custId  = payload?.subscription?.entity?.customer_id
 
-  // Find org by customer ID
+  // Only subscription events belong here — MSME `order.paid` has its own route
+  // at /api/msme/pay/webhook. Bailing out explicitly matters: without this, the
+  // only thing keeping a `payment.captured` event out of the org update below
+  // was that `custId` came out undefined and the lookup happened to match no
+  // row. That is luck, not a guard.
+  if (!custId || !subId) {
+    return NextResponse.json({ received: true, skipped: event.event ?? 'unknown' })
+  }
+
+  // Find org by customer ID. plan_tier is selected because the branches below
+  // must be able to LEAVE IT UNCHANGED, and the only way to leave a column
+  // alone in an update is to write back what is already there.
   const { data: org } = await admin.from('organisations')
-    .select('id').eq('razorpay_customer_id', custId).maybeSingle()
+    .select('id, plan_tier').eq('razorpay_customer_id', custId).maybeSingle()
 
   if (org) {
-    let planTier = 'free'
+    // Start from the org's CURRENT tier, never 'free'.
+    //
+    // THE BUG THIS CLOSES
+    // -------------------
+    // This was `let planTier = 'free'`, and only the activated/charged branches
+    // ever assigned it. Two ways that stripped paying customers of their plan:
+    //
+    //   1. 'subscription.pending' — a card that momentarily failed — means
+    //      "mark past_due, keep the plan". It never touched planTier, so the
+    //      initial 'free' was written and the customer lost their tier over a
+    //      temporary payment failure.
+    //   2. The switch had no `default`, so ANY subscription event not listed
+    //      ('subscription.updated', '.paused', '.resumed', '.halted',
+    //      '.authenticated', '.completed') fell straight through and wrote
+    //      free + active over a paying org.
+    //
+    // Downgrades now happen only where one is explicitly intended, and the
+    // `default` below changes nothing at all.
+    let planTier: string = org.plan_tier ?? 'free'
     let status   = 'active'
 
     switch (event.event) {
@@ -68,9 +97,34 @@ export async function POST(request: NextRequest) {
       }
       case 'subscription.cancelled':
       case 'subscription.expired':
+        // The only intentional downgrade.
         planTier = 'free'; status = 'cancelled'; break
       case 'subscription.pending':
+        // Payment failed for now. Keep the plan they are paying for and mark
+        // only the status; the next subscription.charged sets it back to
+        // 'active'.
         status = 'past_due'; break
+      default:
+        // An event this route does not model. Record it and change NOTHING —
+        // writing a tier and a status we never derived is exactly how a paused
+        // subscription used to become a free active org.
+        //
+        // '.halted' (Razorpay gives up after repeated failures) and
+        // '.completed' (total_count exhausted) are the two most likely to want
+        // real handling. Decide that deliberately, against the events actually
+        // enabled in the Razorpay dashboard, rather than inheriting whatever
+        // this function happened to do.
+        console.warn('[razorpay] Unhandled subscription event — no change made:', event.event)
+        await admin.from('billing_events').insert({
+          org_id:          org.id,
+          event_type:      event.event,
+          subscription_id: subId,
+          payment_id:      payload?.payment?.entity?.id ?? null,
+          amount_paise:    payload?.payment?.entity?.amount ?? null,
+          status:          'unhandled_event',
+          raw_payload:     event,
+        })
+        return NextResponse.json({ received: true, skipped: event.event })
     }
 
     const { error: updateErr } = await admin

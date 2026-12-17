@@ -10,6 +10,7 @@ import type { NextRequest }   from 'next/server'
 import { createHmac }         from 'node:crypto'
 import { getApiOrgMembership } from '@/lib/supabase/apiActiveOrg'
 import { sendInvoiceEmail }   from '@/lib/email/send'
+import { readPlanNotes, razorpayLookupUrl } from '@/lib/billing/planNotes'
 
 export async function POST(req: NextRequest) {
   const supabase = await createClient()
@@ -49,16 +50,77 @@ export async function POST(req: NextRequest) {
 
   const admin = createAdminClient()
 
+  // ── What this payment was ACTUALLY for ─────────────────────────────────────
+  // The signature above proves a payment happened. It says nothing about which
+  // plan that payment bought, so `plan_tier` from the request body is not
+  // evidence of anything — paying for starter and posting back 'business' used
+  // to upgrade the org outright. Read the tier back out of the Razorpay
+  // object's notes instead: we stamped it there at order-creation time and the
+  // browser never touches that copy. See lib/billing/planNotes.ts.
+  const lookupUrl = razorpayLookupUrl({
+    orderId:        razorpay_order_id,
+    subscriptionId: razorpay_subscription_id,
+  })
+  if (!lookupUrl)
+    return NextResponse.json({ error: 'Missing required fields' }, { status: 400 })
+
+  const rzpAuth = Buffer.from(
+    `${process.env.RAZORPAY_KEY_ID ?? ''}:${keySecret}`,
+  ).toString('base64')
+
+  // Retried once: a transient blip reaching Razorpay must not be the reason a
+  // genuine payment goes unverified. If it still fails we refuse rather than
+  // falling back to the client's claim — falling back IS the bug. The payment
+  // is captured either way, and the log line below carries everything needed to
+  // activate it by hand.
+  let entity: unknown = null
+  for (let attempt = 0; attempt < 2 && entity === null; attempt++) {
+    try {
+      const res = await fetch(lookupUrl, { headers: { Authorization: `Basic ${rzpAuth}` } })
+      if (res.ok) entity = await res.json()
+    } catch { /* fall through to the retry, then to the refusal below */ }
+  }
+
+  const paidFor = readPlanNotes(entity)
+  if (!paidFor) {
+    console.error('[billing/verify] could not confirm what this payment bought — plan NOT activated', {
+      payment_id:      razorpay_payment_id,
+      order_id:        razorpay_order_id ?? null,
+      subscription_id: razorpay_subscription_id ?? null,
+      org_id:          mb.org_id,
+    })
+    return NextResponse.json({
+      error: 'Your payment went through, but we could not confirm which plan it was for, so we have not activated it yet. Please contact support@upfloat.co — you will not be charged again.',
+    }, { status: 502 })
+  }
+
+  // Cross-org replay: a real signature from another org's order must not
+  // upgrade this one. The route never checked this before either.
+  if (paidFor.orgId !== mb.org_id)
+    return NextResponse.json({ error: 'This payment belongs to a different organisation' }, { status: 403 })
+
+  // Authoritative from here down — every write and the invoice use planTier,
+  // never the request body. A mismatch means the browser sent something other
+  // than what it ordered, which is worth knowing about, but the payment is real
+  // so we activate what was actually bought rather than rejecting it.
+  const planTier = paidFor.planTier
+  if (plan_tier !== planTier) {
+    console.warn('[billing/verify] client plan_tier did not match the order', {
+      claimed: plan_tier, actual: planTier,
+      payment_id: razorpay_payment_id, org_id: mb.org_id,
+    })
+  }
+
   // Idempotency: if this payment_id was already processed, return success without re-activating
   const { data: existing } = await admin
     .from('billing_events')
     .select('id')
     .eq('payment_id', razorpay_payment_id)
     .maybeSingle()
-  if (existing) return NextResponse.json({ success: true, plan_tier })
+  if (existing) return NextResponse.json({ success: true, plan_tier: planTier })
 
   // Access duration: subscriptions are perpetual (managed via webhook); one-time orders get 365 or 30 days
-  const orgUpdate: Record<string, any> = { plan_tier, status: 'active' }
+  const orgUpdate: Record<string, any> = { plan_tier: planTier, status: 'active' }
   if (isSubscription) {
     orgUpdate.subscription_id = razorpay_subscription_id
     // trial_ends_at is intentionally not set for subscriptions — webhook handles renewal
@@ -75,8 +137,8 @@ export async function POST(req: NextRequest) {
     payment_id:  razorpay_payment_id,
     status:      'paid',
     raw_payload: isSubscription
-      ? { subscription_id: razorpay_subscription_id, plan_tier }
-      : { order_id: razorpay_order_id, plan_tier, coupon_code },
+      ? { subscription_id: razorpay_subscription_id, plan_tier: planTier }
+      : { order_id: razorpay_order_id, plan_tier: planTier, coupon_code },
   })
 
   // Record coupon redemption if a discount coupon was used
@@ -112,7 +174,7 @@ export async function POST(req: NextRequest) {
     ])
     const gstDetails = gstRow?.config as any ?? null
     const orgName    = orgRow?.name ?? ''
-    const planLabel  = `upFloat ${(plan_tier as string).charAt(0).toUpperCase() + (plan_tier as string).slice(1)} Plan`
+    const planLabel  = `upFloat ${planTier.charAt(0).toUpperCase() + planTier.slice(1)} Plan`
     const cycle      = isSubscription ? 'Monthly (autopay)' : billing_cycle === 'annual' ? 'Annual' : 'Monthly'
     const invoiceNum = `INV-${new Date().toISOString().slice(0,10).replace(/-/g,'')}-${Math.random().toString(36).slice(2,8).toUpperCase()}`
 
@@ -128,5 +190,5 @@ export async function POST(req: NextRequest) {
     })
   } catch { /* invoice failure must never block the payment success response */ }
 
-  return NextResponse.json({ success: true, plan_tier })
+  return NextResponse.json({ success: true, plan_tier: planTier })
 }
