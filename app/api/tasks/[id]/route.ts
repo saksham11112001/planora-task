@@ -12,7 +12,7 @@ import { blockingSubtasks, subtaskGateMessage, SUBTASK_GATE_COLS } from '@/lib/u
 import { resolveTaskUpdate, refusedFieldsMessage, type EditTier } from '@/lib/tasks/editableFields'
 
 const VALID_PRIORITIES    = ['low', 'medium', 'high', 'urgent']
-const VALID_TASK_STATUSES = ['todo', 'in_progress', 'in_review', 'completed', 'cancelled']
+const VALID_TASK_STATUSES = ['todo', 'pending_senior', 'pending_client', 'in_progress', 'in_review', 'completed', 'cancelled']
 
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
@@ -228,7 +228,16 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   Object.assign(updates, forced)
 
   // Always allow approval_status + completed_at clear when reopening to 'todo'
-  if (updates.status === 'todo') {
+  // or parking the task in a waiting state.
+  //
+  // The waiting statuses belong here for the same reason 'todo' does: moving a
+  // task to "Pending from Client" takes it OUT of review. Leaving
+  // approval_status = 'pending' would keep it in the Approvals queue and in the
+  // board's "Pending approval" column while it also sits in its waiting column
+  // — the task would be in two places at once, each claiming a different
+  // status. Clearing completed_at matters for the same reason when a finished
+  // task is reopened into a waiting state.
+  if (updates.status === 'todo' || updates.status === 'pending_senior' || updates.status === 'pending_client') {
     updates.approval_status = null
     updates.completed_at    = null
   }
@@ -254,7 +263,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   if (updates.priority && !VALID_PRIORITIES.includes(updates.priority as string))
     return NextResponse.json({ error: `Invalid priority "${updates.priority}". Must be one of: low, medium, high, urgent` }, { status: 400 })
   if (updates.status && !VALID_TASK_STATUSES.includes(updates.status as string))
-    return NextResponse.json({ error: `Invalid status "${updates.status}". Must be one of: todo, in_progress, in_review, completed, cancelled` }, { status: 400 })
+    return NextResponse.json({ error: `Invalid status "${updates.status}". Must be one of: todo, pending_senior, pending_client, in_progress, in_review, completed, cancelled` }, { status: 400 })
   if (updates.frequency && !isValidGranularFrequency(updates.frequency as string))
     return NextResponse.json({ error: `Invalid frequency "${updates.frequency}". Use a valid frequency like daily, weekly_mon, monthly_15, etc.` }, { status: 400 })
 

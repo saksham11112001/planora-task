@@ -43,14 +43,14 @@ export type ProposedAction =
   | {
       kind: 'update_task'
       task_id: string
-      status?: 'todo' | 'in_progress' | 'in_review' | 'completed' | 'cancelled'
+      status?: 'todo' | 'pending_senior' | 'pending_client' | 'in_progress' | 'in_review' | 'completed' | 'cancelled'
       due_date?: string | null
       assignee_id?: string | null
       priority?: 'low' | 'medium' | 'high' | 'urgent'
     }
   | {
       kind: 'find_tasks'
-      status?: 'todo' | 'in_progress' | 'in_review' | 'completed' | 'cancelled'
+      status?: 'todo' | 'pending_senior' | 'pending_client' | 'in_progress' | 'in_review' | 'completed' | 'cancelled'
       client_id?: string | null
       assignee_id?: string | null
       due_before?: string | null
@@ -63,7 +63,7 @@ export function isReadOnly(action: ProposedAction): boolean {
 }
 
 export const PRIORITIES = ['low', 'medium', 'high', 'urgent'] as const
-export const STATUSES = ['todo', 'in_progress', 'in_review', 'completed', 'cancelled'] as const
+export const STATUSES = ['todo', 'pending_senior', 'pending_client', 'in_progress', 'in_review', 'completed', 'cancelled'] as const
 
 /**
  * The tool definitions sent to the model.

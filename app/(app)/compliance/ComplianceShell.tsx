@@ -42,6 +42,8 @@ interface KanbanClient { id: string; name: string; color: string }
 
 const STATUS_STYLE: Record<string, { bg: string; color: string; label: string }> = {
   todo:      { bg: '#f1f5f9', color: '#64748b', label: 'To do' },
+  pending_senior: { bg: 'rgba(217,119,6,0.10)', color: '#d97706', label: 'Pending from Senior' },
+  pending_client: { bg: 'rgba(8,145,178,0.10)', color: '#0891b2', label: 'Pending from Client' },
   in_review: { bg: '#fdf4ff', color: '#9333ea', label: 'In review' },
   completed: { bg: '#f0fdf4', color: '#16a34a', label: 'Completed' },
   upcoming:  { bg: '#fff7ed', color: '#ea580c', label: '⏰ Upcoming' },
@@ -570,8 +572,13 @@ function CAKanbanView({ userRole, currentUserId }: { userRole: string; currentUs
                     </p>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 160, overflowY: 'auto' }}>
                       {hist.map((t: any) => {
-                        const sc = t.status === 'completed' ? '#16a34a' : t.status === 'in_review' ? '#7c3aed' : '#64748b'
-                        const sb = t.status === 'completed' ? 'rgba(22,163,74,0.1)' : t.status === 'in_review' ? 'rgba(124,58,237,0.1)' : 'rgba(100,116,139,0.1)'
+                        // Existing colours kept exactly as they were; the two waiting
+                        // statuses are appended rather than folded into STATUS_STYLE so
+                        // completed/in_review chips do not shift shade.
+                        const sc = t.status === 'completed' ? '#16a34a' : t.status === 'in_review' ? '#7c3aed'
+                          : t.status === 'pending_senior' ? '#d97706' : t.status === 'pending_client' ? '#0891b2' : '#64748b'
+                        const sb = t.status === 'completed' ? 'rgba(22,163,74,0.1)' : t.status === 'in_review' ? 'rgba(124,58,237,0.1)'
+                          : t.status === 'pending_senior' ? 'rgba(217,119,6,0.1)' : t.status === 'pending_client' ? 'rgba(8,145,178,0.1)' : 'rgba(100,116,139,0.1)'
                         return (
                           <div key={t.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '5px 8px', borderRadius: 7, border: '1px solid var(--border)', background: 'var(--surface-subtle)', fontSize: 11 }}>
                             <span style={{ flex: 1, color: 'var(--text-secondary)' }}>

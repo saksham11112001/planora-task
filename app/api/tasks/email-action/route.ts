@@ -12,6 +12,12 @@ const ACTION_LABEL: Record<string, string> = {
   reject:   'Reject',
 }
 
+/* Statuses that mean the task is NOT sitting in review, so a 'reject' click
+   from an old email has nothing left to do. The two waiting statuses count:
+   rejecting a task someone has since parked on a senior or the client would
+   otherwise clobber that status back to 'todo'. */
+const NOT_AWAITING_APPROVAL = ['todo', 'pending_senior', 'pending_client']
+
 const ACTION_QUESTION: Record<string, string> = {
   complete: 'Mark this task complete?',
   submit:   'Submit this task for approval?',
@@ -142,7 +148,7 @@ async function performAction(payload: ReturnType<typeof verifyActionToken>) {
   if (action === 'reject') {
     const canReject = isManager || task.approver_id === userId
     if (!canReject) return redirect('error', action, task.title)
-    if (task.approval_status === 'rejected' || task.status === 'todo') {
+    if (task.approval_status === 'rejected' || NOT_AWAITING_APPROVAL.includes(task.status)) {
       return redirect('already_done', action, task.title)
     }
 
@@ -250,7 +256,7 @@ export async function GET(req: NextRequest) {
     (payload.action === 'complete' && task.status === 'completed') ||
     (payload.action === 'submit'   && (task.status === 'in_review' || task.status === 'completed')) ||
     (payload.action === 'approve'  && (task.approval_status === 'approved' || task.status === 'completed')) ||
-    (payload.action === 'reject'   && (task.approval_status === 'rejected' || task.status === 'todo'))
+    (payload.action === 'reject'   && (task.approval_status === 'rejected' || NOT_AWAITING_APPROVAL.includes(task.status)))
   if (done) return redirect('already_done', payload.action, task.title)
 
   return new NextResponse(confirmPage(t, payload.action, task.title), {

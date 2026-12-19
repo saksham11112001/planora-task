@@ -79,7 +79,7 @@ export async function ReportsFetcher() {
   const complianceTasksRaw = allTasks  // same data, compliance tab filters by custom_fields client-side
   // Exclude recurring templates (is_recurring=true without a parent) — they have no fixed due date
   // and represent the template, not a scheduled occurrence. Spawned instances are included.
-  const wipTasksRaw     = allTasks.filter(t => ['todo','in_progress','in_review'].includes(t.status) && !((t as any).is_recurring === true && !(t as any).parent_recurring_id))
+  const wipTasksRaw     = allTasks.filter(t => ['todo','pending_senior','pending_client','in_progress','in_review'].includes(t.status) && !((t as any).is_recurring === true && !(t as any).parent_recurring_id))
 
   // Exclude recurring templates (is_recurring=true, no parent) and spawned instances
   // (parent_recurring_id set) from KPI metrics — they distort team performance numbers.
@@ -297,6 +297,8 @@ export async function ReportsFetcher() {
   const statusBreakdown = [
     { name: 'To Do',       value: statusCounts['todo']        ?? 0, color: '#64748b' },
     { name: 'In Progress', value: statusCounts['in_progress'] ?? 0, color: '#0891b2' },
+    { name: 'Pending from Senior', value: statusCounts['pending_senior'] ?? 0, color: '#d97706' },
+    { name: 'Pending from Client', value: statusCounts['pending_client'] ?? 0, color: '#0891b2' },
     { name: 'In Review',   value: statusCounts['in_review']   ?? 0, color: '#7c3aed' },
     { name: 'Completed',   value: statusCounts['completed']   ?? 0, color: '#16a34a' },
     { name: 'Cancelled',   value: statusCounts['cancelled']   ?? 0, color: '#f87171' },

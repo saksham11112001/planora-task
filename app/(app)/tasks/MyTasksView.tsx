@@ -8,7 +8,7 @@ import { TaskDetailPanel }       from '@/components/tasks/TaskDetailPanel'
 import { InlineOneTimeTask }     from '@/components/tasks/InlineOneTimeTask'
 import { CompletionAttachModal }  from '@/components/tasks/CompletionAttachModal'
 import { fmtDate, isOverdue, todayStr } from '@/lib/utils/format'
-import { PRIORITY_CONFIG } from '@/types'
+import { PRIORITY_CONFIG, STATUS_CONFIG } from '@/types'
 import type { Task, TaskStatus } from '@/types'
 import { toast, useFilterStore, confirmAction} from '@/store/appStore'
 import { saveTask, removeTask, saveManyTasks } from '@/lib/tasks/mutate'
@@ -47,11 +47,17 @@ const LIST_SECS = [
   { key:'later',     label:'Later',       color:'var(--text-muted)',
     filter:(t:Task,today:string)=>{ const end=new Date(today); end.setDate(end.getDate()+7); return (t.due_date===null || (!!t.due_date && new Date(t.due_date)>end)) && !['completed','cancelled','in_review'].includes(t.status) && t.approval_status !== 'pending' } },
 ]
+/* Column order follows the life of a task. The two waiting columns sit after
+   'To do' because that is where work goes when it stalls on someone else.
+   An OVERDUE waiting task lands in the Overdue column, not here — same rule
+   that already applies to 'To do', see the column filter below. */
 const BOARD_COLS = [
-  { status:'overdue',   label:'Overdue',          color:'#dc2626' },
-  { status:'todo',      label:'To do',            color:'var(--text-muted)' },
-  { status:'in_review', label:'Pending approval', color:'#7c3aed' },
-  { status:'completed', label:'Done',             color:'#16a34a' },
+  { status:'overdue',        label:'Overdue',             color:'#dc2626' },
+  { status:'todo',           label:'To do',               color:'var(--text-muted)' },
+  { status:'pending_senior', label:'Pending from Senior', color:'#d97706' },
+  { status:'pending_client', label:'Pending from Client', color:'#0891b2' },
+  { status:'in_review',      label:'Pending approval',    color:'#7c3aed' },
+  { status:'completed',      label:'Done',                color:'#16a34a' },
 ]
 
 // ── Annual (long-lead) compliance parking ───────────────────────────────────
@@ -433,8 +439,9 @@ export function MyTasksView({
         }
       }
       const enriched: Record<string, unknown> = { ...fields }
-      // Mirror server-side implicit clears: status→'todo' always nulls these fields
-      if (fields.status === 'todo') {
+      // Mirror server-side implicit clears: 'todo' and the two waiting
+      // statuses all null these fields (see app/api/tasks/[id]/route.ts).
+      if (fields.status === 'todo' || fields.status === 'pending_senior' || fields.status === 'pending_client') {
         enriched.approval_status = enriched.approval_status ?? null
         enriched.completed_at    = enriched.completed_at    ?? null
       }
@@ -1295,11 +1302,12 @@ export function MyTasksView({
                   background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 8,
                   boxShadow: '0 4px 16px rgba(0,0,0,0.12)', minWidth: 160, overflow: 'hidden' }}>
                   {[
-                    { value: 'todo',        label: 'To Do',       color: '#64748b' },
-                    { value: 'in_progress', label: 'In Progress', color: '#0891b2' },
-                    { value: 'in_review',   label: 'In Review',   color: '#7c3aed' },
-                    { value: 'completed',   label: 'Completed',   color: '#16a34a' },
-                    { value: 'cancelled',   label: 'Cancelled',   color: '#94a3b8' },
+                    { value: 'todo',           label: 'To Do',               color: '#64748b' },
+                    { value: 'pending_senior', label: 'Pending from Senior', color: '#d97706' },
+                    { value: 'pending_client', label: 'Pending from Client', color: '#0891b2' },
+                    { value: 'in_review',      label: 'In Review',           color: '#7c3aed' },
+                    { value: 'completed',      label: 'Completed',           color: '#16a34a' },
+                    { value: 'cancelled',      label: 'Cancelled',           color: '#94a3b8' },
                   ].map(s => (
                     <button key={s.value} onClick={() => bulkChangeStatus(s.value)}
                       style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '9px 14px', width: '100%',
@@ -2184,8 +2192,11 @@ export function MyTasksView({
           if (updatedTo)      colTasks = colTasks.filter(t => (t as any).updated_at && (t as any).updated_at.slice(0,10) <= updatedTo)
           if (filterCreator.length > 0) colTasks = colTasks.filter(t => filterCreator.includes((t as any).created_by ?? ''))
 
-          // Determine whether to render groups (todo + pending) or flat (overdue + done)
+          // Determine whether to render groups (todo + waiting + pending) or flat (overdue + done).
+          // The waiting columns group by due date like 'To do' does: they hold
+          // open work with real deadlines, so "Due today / This week" still reads.
           const useGroups = col.status === 'todo' || col.status === 'in_review'
+            || col.status === 'pending_senior' || col.status === 'pending_client'
           const groups     = useGroups ? groupByDue(colTasks, today2) : []
 
           // Paginate done column (flat)
@@ -2284,6 +2295,20 @@ export function MyTasksView({
                 </div>
                 {/* Chips row: context badge + client + assignee */}
                 <div style={{ display:'flex', alignItems:'center', gap:4, marginBottom:6, flexWrap:'wrap', opacity: 0.85 }}>
+                  {/* Waiting-state chip. The board column already says this,
+                      but the list view and the Overdue column do not — and an
+                      overdue task blocked on the client reads very differently
+                      from one nobody has picked up. */}
+                  {(task.status === 'pending_senior' || task.status === 'pending_client') && (
+                    <span title={STATUS_CONFIG[task.status].label}
+                      style={{ display:'inline-flex', alignItems:'center', gap:3,
+                        padding:'2px 6px', borderRadius:99, fontSize:9, fontWeight:700,
+                        background: STATUS_CONFIG[task.status].bg,
+                        border: `1px solid ${STATUS_CONFIG[task.status].dot}`,
+                        color: STATUS_CONFIG[task.status].color, whiteSpace:'nowrap' }}>
+                      ⏳ {task.status === 'pending_senior' ? 'Senior' : 'Client'}
+                    </span>
+                  )}
                   {isContextTask && (
                     <span title="You have a subtask here — this task is shown for context"
                       style={{ display:'inline-flex', alignItems:'center', gap:3,

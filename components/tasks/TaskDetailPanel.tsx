@@ -10,8 +10,8 @@ import { FREQ_LABEL, getFreqLabel, FrequencyPickerButton } from '@/components/ta
 import { nextOccurrence, inferGranularFrequency, shiftDays } from '@/lib/utils/recurringSchedule'
 import { cn }             from '@/lib/utils/cn'
 import { saveTask, saveManyTasks } from '@/lib/tasks/mutate'
-import { PRIORITY_CONFIG, STATUS_CONFIG } from '@/types'
-import type { Task }      from '@/types'
+import { PRIORITY_CONFIG, STATUS_CONFIG, WAITING_TASK_STATUSES } from '@/types'
+import type { Task, TaskStatus } from '@/types'
 import { toast, confirmAction}          from '@/store/appStore'
 import { MentionTextarea, CommentText } from '@/components/tasks/MentionTextarea'
 import { isOverdue }      from '@/lib/utils/format'
@@ -1076,6 +1076,19 @@ export function TaskDetailPanel({ task, members, clients, currentUserId, userRol
   const isInReview  = status === 'in_review'
   const isPending   = task?.approval_status === 'pending' || isInReview
   const overdue     = isOverdue(task?.due_date, status)
+
+  /* Waiting-state toggles ("Pending from Senior" / "Pending from Client").
+     Clicking the one already set returns the task to 'todo', so the pair
+     behaves like a radio group you can also switch off — there is no other
+     way back out of a waiting state from this row.
+     Same optimistic-then-rollback shape as the status <select> below. */
+  const toggleWaiting = useCallback((next: TaskStatus) => {
+    const prev   = status
+    const target = status === next ? 'todo' : next
+    setStatus(target)
+    onUpdated?.({ status: target })
+    patch({ status: target }, () => { setStatus(prev); onUpdated?.({ status: prev }) })
+  }, [status, patch, onUpdated])
   const priConf     = PRIORITY_CONFIG[priority as keyof typeof PRIORITY_CONFIG] ?? PRIORITY_CONFIG.medium
   const assignee       = members.find(m => m.id === assigneeId)
   const approverMember = members.find(m => m.id === approverId)
@@ -1320,6 +1333,33 @@ export function TaskDetailPanel({ task, members, clients, currentUserId, userRol
                     color: isCompleted ? '#16a34a' : isInReview ? '#7c3aed' : 'var(--text-muted)' }}>
                     {isCompleted ? '✓ Completed' : isInReview ? '⏳ Pending approval' : 'Mark done / submit for approval'}
                   </span>
+
+                  {/* Waiting states. Hidden once the task is done or submitted:
+                      at that point it is blocked on the approver, not on a
+                      senior or the client, and offering them would just be a
+                      second way to yank a submitted task back out of review. */}
+                  {!isCompleted && !isInReview && WAITING_TASK_STATUSES.map(ws => {
+                    const conf     = STATUS_CONFIG[ws]
+                    const selected = status === ws
+                    return (
+                      <button key={ws} type="button" onClick={() => toggleWaiting(ws)}
+                        title={selected ? `${conf.label} — click to move back to To do` : `Mark ${conf.label}`}
+                        style={{ display: 'flex', alignItems: 'center', gap: 6, marginLeft: 10,
+                          background: 'none', border: 'none', padding: 0, cursor: 'pointer' }}>
+                        <span className="task-check flex-shrink-0" style={selected
+                          ? { borderColor: conf.dot, background: conf.bg }
+                          : undefined}>
+                          {selected && (
+                            <span style={{ width: 8, height: 8, borderRadius: '50%', background: conf.dot }}/>
+                          )}
+                        </span>
+                        <span style={{ fontSize: 11, fontWeight: 600,
+                          color: selected ? conf.color : 'var(--text-muted)' }}>
+                          {conf.label}
+                        </span>
+                      </button>
+                    )
+                  })}
                 </div>
               )}
               {isRecurringTemplate && (
