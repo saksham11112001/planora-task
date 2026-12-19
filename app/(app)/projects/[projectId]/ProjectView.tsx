@@ -24,9 +24,11 @@ interface Props {
 type ViewTab = 'list' | 'board' | 'overview'
 
 const BOARD_COLS = [
-  { status: 'todo',      label: 'To do',          color:'var(--text-muted)' },
-  { status: 'in_review', label: 'Pending approval', color: '#7c3aed' },
-  { status: 'completed', label: 'Done',            color: '#16a34a' },
+  { status: 'todo',           label: 'To do',               color:'var(--text-muted)' },
+  { status: 'pending_senior', label: 'Pending from Senior', color: '#d97706' },
+  { status: 'pending_client', label: 'Pending from Client', color: '#0891b2' },
+  { status: 'in_review',      label: 'Pending approval',    color: '#7c3aed' },
+  { status: 'completed',      label: 'Done',                color: '#16a34a' },
 ]
 
 export function ProjectView({ project, tasks: initialTasks, members, clients, defaultClientId, projectOwnerId, canManage, currentUserId, userRole, totalHours, billableHours }: Props) {
@@ -60,8 +62,9 @@ export function ProjectView({ project, tasks: initialTasks, members, clients, de
     const taskId = panelTaskIdRef.current  // stable even after panel closes
     if (fields && taskId) {
       const enriched: Record<string, unknown> = { ...fields }
-      // Mirror server-side implicit clears: status→'todo' always nulls these fields
-      if (fields.status === 'todo') {
+      // Mirror server-side implicit clears: 'todo' and the two waiting
+      // statuses all null these fields (see app/api/tasks/[id]/route.ts).
+      if (fields.status === 'todo' || fields.status === 'pending_senior' || fields.status === 'pending_client') {
         enriched.approval_status = enriched.approval_status ?? null
         enriched.completed_at    = enriched.completed_at    ?? null
       }
@@ -161,6 +164,8 @@ export function ProjectView({ project, tasks: initialTasks, members, clients, de
   const SECTIONS = [
     { key: 'overdue',  label: 'Overdue',          color: '#dc2626', creator: false, tasks: sortedTasks.filter(t => t.status !== 'completed' && isOverdue(t.due_date, t.status)) },
     { key: 'todo',     label: 'To do',            color:'var(--text-secondary)', creator: true,  tasks: sortedTasks.filter(t => t.status === 'todo' && !isOverdue(t.due_date, t.status)) },
+    { key: 'pending_senior', label: 'Pending from Senior', color: '#d97706', creator: false, tasks: sortedTasks.filter(t => t.status === 'pending_senior' && !isOverdue(t.due_date, t.status)) },
+    { key: 'pending_client', label: 'Pending from Client', color: '#0891b2', creator: false, tasks: sortedTasks.filter(t => t.status === 'pending_client' && !isOverdue(t.due_date, t.status)) },
     { key: 'inreview', label: 'Pending approval', color: '#7c3aed', creator: false, tasks: sortedTasks.filter(t => t.status === 'in_review') },
     { key: 'done',     label: 'Done',             color: '#16a34a', creator: false, tasks: sortedTasks.filter(t => t.status === 'completed') },
     ...customSections.map(s => ({ ...s, creator: true, tasks: [] as Task[] })),

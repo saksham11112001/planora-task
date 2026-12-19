@@ -1050,9 +1050,11 @@ export function ReportsCharts({ dailyData, memberData, priorityData, projectData
         }
         const STATUS_COLOR: Record<string, string> = {
           todo: '#64748b', in_progress: '#0891b2', in_review: '#7c3aed',
+          pending_senior: '#d97706', pending_client: '#0891b2',
         }
         const STATUS_LABEL: Record<string, string> = {
           todo: 'To Do', in_progress: 'In Progress', in_review: 'In Review',
+          pending_senior: 'Pending from Senior', pending_client: 'Pending from Client',
         }
 
         // Group by client
@@ -1091,7 +1093,7 @@ export function ReportsCharts({ dailyData, memberData, priorityData, projectData
               <div style={{ textAlign: 'center', padding: '60px 24px', color: 'var(--text-muted)',
                 background: 'var(--surface)', borderRadius: 12, border: '1px solid var(--border)' }}>
                 <p style={{ fontSize: 14, fontWeight: 500, marginBottom: 6 }}>No in-progress tasks</p>
-                <p style={{ fontSize: 13 }}>Tasks with status todo, in_progress, or in_review will appear here</p>
+                <p style={{ fontSize: 13 }}>Tasks that are open — to do, pending from senior or client, or in review — will appear here</p>
               </div>
             ) : (
               <>

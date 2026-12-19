@@ -27,10 +27,10 @@ export async function GET(req: NextRequest) {
   const [overdueRes, todayRes, inReviewRes, completedRes, riskRes] = await Promise.all([
     admin.from('tasks').select('*', { count: 'exact', head: true })
       .eq('org_id', orgId).neq('is_archived', true)
-      .in('status', ['todo','in_progress']).lt('due_date', today),
+      .in('status', ['todo','pending_senior','pending_client','in_progress']).lt('due_date', today),
     admin.from('tasks').select('*', { count: 'exact', head: true })
       .eq('org_id', orgId).neq('is_archived', true)
-      .in('status', ['todo','in_progress']).eq('due_date', today),
+      .in('status', ['todo','pending_senior','pending_client','in_progress']).eq('due_date', today),
     admin.from('tasks').select('*', { count: 'exact', head: true })
       .eq('org_id', orgId).eq('status', 'in_review').eq('approval_status', 'pending'),
     admin.from('tasks').select('*', { count: 'exact', head: true })

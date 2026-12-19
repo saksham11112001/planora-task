@@ -621,6 +621,8 @@ export function MonitorView({ tasks: initialTasks, members, clients, currentUser
     return {
       total:      m.length,
       todo:       m.filter(t => t.status === 'todo').length,
+      pendingSenior: m.filter(t => t.status === 'pending_senior').length,
+      pendingClient: m.filter(t => t.status === 'pending_client').length,
       inReview:   m.filter(t => t.status === 'in_review').length,
       completed:  m.filter(t => t.status === 'completed').length,
       cancelled:  m.filter(t => t.status === 'cancelled').length,
@@ -687,7 +689,10 @@ export function MonitorView({ tasks: initialTasks, members, clients, currentUser
   const groups = useMemo<{ key: string; label: string; color: string; tasks: MonTask[] }[]>(() => {
     if (groupBy === 'none') return [{ key: 'all', label: 'All tasks', color: 'var(--brand)', tasks: visible }]
     if (groupBy === 'status') {
-      return ['todo', 'in_review', 'completed', 'cancelled']
+      // Derived from STATUS_CONFIG rather than listed by hand: a status missing
+      // from this array is not grouped and its tasks vanish from the view
+      // entirely, which is what happened to the two waiting statuses.
+      return (Object.keys(STATUS_CONFIG) as string[])
         .map(s => ({ key: s, label: STATUS_CONFIG[s]?.label ?? s, color: STATUS_CONFIG[s]?.color ?? '#94a3b8', tasks: visible.filter(t => t.status === s) }))
         .filter(g => g.tasks.length > 0)
     }
@@ -881,6 +886,8 @@ export function MonitorView({ tasks: initialTasks, members, clients, currentUser
             {[
               { label: 'Total',     value: stats.total,     color: '#0d9488', bg: 'rgba(13,148,136,0.1)',  border: 'rgba(13,148,136,0.25)' },
               { label: 'To do',     value: stats.todo,      color: '#64748b', bg: 'var(--surface-subtle)', border: 'var(--border)'         },
+              { label: 'Pend. Senior', value: stats.pendingSenior, color: '#d97706', bg: 'rgba(217,119,6,0.08)', border: 'rgba(217,119,6,0.25)' },
+              { label: 'Pend. Client', value: stats.pendingClient, color: '#0891b2', bg: 'rgba(8,145,178,0.08)', border: 'rgba(8,145,178,0.25)' },
               { label: 'In review', value: stats.inReview,  color: '#7c3aed', bg: 'rgba(124,58,237,0.08)', border: 'rgba(124,58,237,0.25)' },
               { label: 'Completed', value: stats.completed, color: '#16a34a', bg: 'rgba(22,163,74,0.08)',  border: 'rgba(22,163,74,0.25)'  },
               { label: 'Cancelled', value: stats.cancelled, color: '#94a3b8', bg: 'var(--surface-subtle)', border: 'var(--border)'         },
@@ -920,6 +927,8 @@ export function MonitorView({ tasks: initialTasks, members, clients, currentUser
                 <ResponsiveContainer width="100%" height={140}>
                   <BarChart data={[
                     { name: 'To do',     value: stats.todo,      fill: '#64748b' },
+                    { name: 'Pend. Senior', value: stats.pendingSenior, fill: '#d97706' },
+                    { name: 'Pend. Client', value: stats.pendingClient, fill: '#0891b2' },
                     { name: 'In review', value: stats.inReview,  fill: '#7c3aed' },
                     { name: 'Completed', value: stats.completed, fill: '#16a34a' },
                   ]} margin={{ top: 0, right: 0, left: -20, bottom: 0 }}>

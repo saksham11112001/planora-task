@@ -22,7 +22,7 @@ export async function GET(req: NextRequest) {
   const { data: tasks } = await admin.from('tasks')
     .select('client_id')
     .eq('org_id', mb.org_id)
-    .eq('status', 'todo')
+    .in('status', ['todo', 'pending_senior', 'pending_client'])
     .neq('is_archived', true)
     .not('client_id', 'is', null)
     .gte('due_date', today)

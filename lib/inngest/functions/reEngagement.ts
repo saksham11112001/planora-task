@@ -60,7 +60,7 @@ export const reEngagement = inngest.createFunction(
       const { count: overdueCount } = await admin.from('tasks')
         .select('*', { count: 'exact', head: true })
         .eq('org_id', orgId).eq('assignee_id', u.id)
-        .in('status', ['todo', 'in_progress']).lt('due_date', today)
+        .in('status', ['todo', 'pending_senior', 'pending_client', 'in_progress']).lt('due_date', today)
 
       // Count tasks pending their approval
       const { count: pendingCount } = await admin.from('tasks')

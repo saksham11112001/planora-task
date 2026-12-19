@@ -322,7 +322,10 @@ export function InboxView({ tasks, members, clients, currentUserId, userRole, ca
     // All other transitions — plain PATCH
     const patchBody: any = { status: targetStatus }
     if (targetStatus === 'completed') patchBody.completed_at = new Date().toISOString()
-    if (targetStatus === 'todo') patchBody.completed_at = null
+    // Mirrors the server: 'todo' and the two waiting statuses all clear
+    // completed_at, so a card dragged out of Done loses its strikethrough
+    // immediately instead of waiting for the refresh.
+    if (targetStatus === 'todo' || targetStatus === 'pending_senior' || targetStatus === 'pending_client') patchBody.completed_at = null
 
     setLocalTasks(prev => prev.map(t => t.id===taskId ? { ...t, status:targetStatus as any } : t))
     const res = await saveTask(taskId, patchBody, {
@@ -375,8 +378,10 @@ export function InboxView({ tasks, members, clients, currentUserId, userRole, ca
 
   const INBOX_BOARD_COLS = [
     { status:'overdue',   label:'Overdue',         color:'#dc2626' },
-    { status:'todo',      label:'To do',            color:'var(--text-muted)' },
-    { status:'in_review', label:'Pending approval', color:'#7c3aed' },
+    { status:'todo',           label:'To do',               color:'var(--text-muted)' },
+    { status:'pending_senior', label:'Pending from Senior', color:'#d97706' },
+    { status:'pending_client', label:'Pending from Client', color:'#0891b2' },
+    { status:'in_review',      label:'Pending approval',    color:'#7c3aed' },
     { status:'completed', label:'Done',             color:'#16a34a' },
   ]
 
@@ -405,7 +410,8 @@ export function InboxView({ tasks, members, clients, currentUserId, userRole, ca
               let colTasks = col.status==='overdue'
                 ? localTasks.filter(t => !!t.due_date && t.due_date<t2 && !['completed','in_review','cancelled'].includes(t.status))
                 : col.status==='in_review' ? localTasks.filter(t => t.approval_status==='pending'||t.status==='in_review')
-                : col.status==='todo' ? localTasks.filter(t => t.status==='todo' && t.approval_status!=='pending' && !(!!t.due_date && t.due_date<t2))
+                : (col.status==='todo' || col.status==='pending_senior' || col.status==='pending_client')
+                  ? localTasks.filter(t => t.status===col.status && t.approval_status!=='pending' && !(!!t.due_date && t.due_date<t2))
                 : localTasks.filter(t => t.status===col.status && t.approval_status!=='pending')
               if (clientFilter.length > 0)   colTasks = colTasks.filter(t => clientFilter.includes((t as any).client?.id))
               if (filterPriority.length > 0) colTasks = colTasks.filter(t => filterPriority.includes(t.priority))

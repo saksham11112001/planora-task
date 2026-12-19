@@ -1,6 +1,18 @@
 export type OrgRole = 'owner' | 'admin' | 'manager' | 'member' | 'viewer'
 export type PlanTier = 'free' | 'starter' | 'pro' | 'business'
-export type TaskStatus = 'todo' | 'in_review' | 'completed' | 'cancelled'
+/* 'pending_senior' and 'pending_client' are waiting states: the work is not
+   done and not yet submitted, it is blocked on somebody outside the assignee.
+   They are OPEN statuses — overdue still applies, reminders still fire, and
+   anything that asks "is this task still outstanding?" must count them. The
+   test for that throughout the app is `not completed and not cancelled`,
+   never `=== 'todo'`. */
+export type TaskStatus = 'todo' | 'pending_senior' | 'pending_client' | 'in_review' | 'completed' | 'cancelled'
+
+/** Every status that means the task is still outstanding. */
+export const OPEN_TASK_STATUSES: TaskStatus[] = ['todo', 'pending_senior', 'pending_client', 'in_review']
+
+/** The two "blocked on someone else" statuses, in the order they are shown. */
+export const WAITING_TASK_STATUSES: TaskStatus[] = ['pending_senior', 'pending_client']
 export type TaskPriority = 'none' | 'low' | 'medium' | 'high' | 'urgent'
 export type ProjectStatus = 'active' | 'on_hold' | 'completed' | 'cancelled'
 export type ClientStatus = 'active' | 'inactive' | 'prospect'
@@ -104,11 +116,19 @@ export const PRIORITY_CONFIG: Record<TaskPriority, { label: string; color: strin
   urgent: { label: 'Urgent', color: '#dc2626', bg: '#fef2f2', dot: '#dc2626' },
 }
 
+/* Key order is display order: the status dropdown in TaskDetailPanel and the
+   status filter in UniversalFilterBar both iterate Object.entries of this, so
+   the two waiting states sit between 'To do' and 'In review' — the order the
+   work actually moves through.
+   The two new entries use rgba() backgrounds rather than the flat hex the
+   older rows carry, so the chip stays legible in dark mode. */
 export const STATUS_CONFIG: Record<TaskStatus, { label: string; color: string; bg: string; dot: string }> = {
-  todo:      { label: 'To do',      color: '#64748b', bg: '#f8fafc', dot: '#94a3b8' },
-  in_review: { label: 'In review',  color: '#7c3aed', bg: '#f5f3ff', dot: '#7c3aed' },
-  completed: { label: 'Completed',  color: '#16a34a', bg: '#f0fdf4', dot: '#16a34a' },
-  cancelled: { label: 'Cancelled',  color: '#94a3b8', bg: '#f8fafc', dot: '#94a3b8' },
+  todo:           { label: 'To do',               color: '#64748b', bg: '#f8fafc',              dot: '#94a3b8' },
+  pending_senior: { label: 'Pending from Senior', color: '#d97706', bg: 'rgba(217,119,6,0.10)', dot: '#d97706' },
+  pending_client: { label: 'Pending from Client', color: '#0891b2', bg: 'rgba(8,145,178,0.10)', dot: '#0891b2' },
+  in_review:      { label: 'In review',           color: '#7c3aed', bg: '#f5f3ff',              dot: '#7c3aed' },
+  completed:      { label: 'Completed',           color: '#16a34a', bg: '#f0fdf4',              dot: '#16a34a' },
+  cancelled:      { label: 'Cancelled',           color: '#94a3b8', bg: '#f8fafc',              dot: '#94a3b8' },
 }
 
 export const PROJECT_STATUS_CONFIG: Record<ProjectStatus, { label: string; color: string; bg: string }> = {

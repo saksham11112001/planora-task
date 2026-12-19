@@ -46,7 +46,7 @@ export default async function DashboardPage() {
       .limit(MY_TASK_CAP),
     supabase.from('tasks')
       .select('id, title, status, due_date, project_id, projects(id, name, color)')
-      .eq('org_id', orgId).eq('assignee_id', user.id).in('status', ['todo'])
+      .eq('org_id', orgId).eq('assignee_id', user.id).in('status', ['todo', 'pending_senior', 'pending_client'])
       .order('due_date', { ascending: true, nullsFirst: false }).limit(7),
     supabase.from('projects')
       .select('id, name, color, status, due_date, client_id, clients(id, name, color)')
@@ -75,7 +75,7 @@ export default async function DashboardPage() {
     results[0].status === 'fulfilled' ? ((results[0].value as any).data ?? []) : []
 
   const openStatus = (t: MyTaskRow) =>
-    t.is_archived === false && (t.status === 'todo' || t.status === 'in_review')
+    t.is_archived === false && t.status !== 'completed' && t.status !== 'cancelled'
 
   const overdueCount       = myTaskRows.filter(t =>
     openStatus(t) && !!t.due_date && t.due_date < today).length

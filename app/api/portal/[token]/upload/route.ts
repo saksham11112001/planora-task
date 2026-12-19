@@ -431,6 +431,11 @@ async function checkAndMarkDocsComplete({
         custom_fields: { _ca_compliance: true, _triggered: true, _docs_complete: true },
       })
       .eq('id', taskId)
-      .eq('status', 'todo') // only advance if still at todo
+      // Only advance a task that is still open and un-submitted. The waiting
+      // statuses belong here: "Pending from Client" is the natural state for a
+      // task that is waiting on exactly this upload, so leaving it out would
+      // mean the one status that best describes the task is the one that stops
+      // the upload from completing it.
+      .in('status', ['todo', 'pending_senior', 'pending_client'])
   }
 }

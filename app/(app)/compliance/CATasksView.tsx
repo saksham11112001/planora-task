@@ -55,9 +55,11 @@ const STATUS_CONFIG: Record<string, { label: string; color: string; bg: string }
 }
 
 const BOARD_COLS = [
-  { key: 'todo',      label: 'To do',            color: '#64748b' },
-  { key: 'in_review', label: 'Pending approval', color: '#7c3aed' },
-  { key: 'completed', label: 'Completed',        color: '#16a34a' },
+  { key: 'todo',           label: 'To do',               color: '#64748b' },
+  { key: 'pending_senior', label: 'Pending from Senior', color: '#d97706' },
+  { key: 'pending_client', label: 'Pending from Client', color: '#0891b2' },
+  { key: 'in_review',      label: 'Pending approval',    color: '#7c3aed' },
+  { key: 'completed',      label: 'Completed',           color: '#16a34a' },
 ]
 
 /* ── Helper ────────────────────────────────────────────────────── */
@@ -743,6 +745,8 @@ export function CATasksView({ userRole, currentUserId, members, clients }: Props
               const TASK_SECTIONS = [
                 { key: 'overdue',  label: 'Overdue',           tasks: visible.filter(t => t.status !== 'completed' && t.due_date && t.due_date < today2) },
                 { key: 'todo',     label: 'To do',             tasks: visible.filter(t => t.status === 'todo' && !(t.due_date && t.due_date < today2)) },
+                { key: 'pending_senior', label: 'Pending from Senior', tasks: visible.filter(t => t.status === 'pending_senior' && !(t.due_date && t.due_date < today2)) },
+                { key: 'pending_client', label: 'Pending from Client', tasks: visible.filter(t => t.status === 'pending_client' && !(t.due_date && t.due_date < today2)) },
                 { key: 'pending',  label: 'Pending approval',  tasks: visible.filter(t => t.status === 'in_review') },
                 { key: 'done',     label: 'Done',              tasks: visible.filter(t => t.status === 'completed') },
               ].filter(s => s.tasks.length > 0)

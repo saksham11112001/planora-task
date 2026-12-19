@@ -214,6 +214,7 @@ export function Header({ onMenuClick }: { onMenuClick?: () => void } = {}) {
    */
   const STATUS_WORD: Record<string, string> = {
     todo: 'To do', in_progress: 'In progress', in_review: 'In review',
+    pending_senior: 'Pending from Senior', pending_client: 'Pending from Client',
     pending: 'Pending', completed: 'Completed', blocked: 'Blocked',
   }
 

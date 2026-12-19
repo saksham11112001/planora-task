@@ -47,6 +47,7 @@ const PRIORITY_BG: Record<string,string> = {
 }
 const STATUS_DOT: Record<string,string> = {
   todo:'#94a3b8', in_review:'#7c3aed', completed:'#16a34a',
+  pending_senior:'#d97706', pending_client:'#0891b2',
 }
 const DAY_NAMES = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat']
 const MONTH_NAMES = ['January','February','March','April','May','June','July','August','September','October','November','December']
