@@ -14,7 +14,45 @@ There are two very different scenarios and they do not share a risk profile:
 | Scenario | Verdict |
 |---|---|
 | **A — joins your existing org as an invited team member** | **Good to go.** One cosmetic issue, one consent issue. |
-| **B — signs up and creates their own Australian firm** | **Not good to go.** Three blockers on the money path. |
+| **B — signs up and creates their own Australian firm** | **Was not good to go.** Three blockers on the money path. |
+
+---
+
+## Status, as of 2026-12-21
+
+The findings below are kept as the record of what was wrong. This table is
+what is true now.
+
+| # | Finding | Status |
+|---|---|---|
+| A1 | AUD quoted, INR charged | **Fixed.** `planCharge()` in `lib/locale/countries.ts` is the single source for both the page and the server. Indian amounts pinned unchanged in `tests/planCharge.test.ts`. |
+| A2 | Razorpay international / e-mandate | **Resolved.** International payments confirmed enabled. Non-INR monthly is now a one-time 30-day order, not a subscription — Razorpay Plan objects are INR-denominated and the mandate rails are Indian. The billing page says so. |
+| A3 | Indian IGST on an export | **Changed, needs your partner's sign-off.** `gstRate` is 0 outside India, so no IGST is charged or printed abroad. Whether the zero-rating is correctly filed (LUT, or pay-and-refund) is a filing decision, not a code one. If a declaration must appear on the invoice, the place for it is `exportNote` in `lib/email/templates/paymentInvoice.ts`. |
+| B1 | Currency flips to ₹ on first settings save | **Fixed.** Onboarding writes `org_settings.locale` at org creation. |
+| B2 | Onboarding discards the country | **Fixed.** `countryCodeFromName()` resolves it to an ISO code. |
+| B3 | "Sets your workspace timezone" is untrue | **Copy fixed.** The claim is gone; the underlying IST anchoring is not. |
+| B4 | `fiscalYearStart` is dead | **Open.** `financialYearOf()` still hardcodes April. Moot while the compliance module is India-only (B5). |
+| B5 | ICAI catalogue not gated by country | **Fixed.** Gated at org creation and in `useOrgSettings`. |
+| B6 | Every cron is IST-anchored | **Open.** Needs per-org scheduling. The UI no longer claims otherwise. |
+| C1 | `fmtDate` hardcodes `en-US` | **Open.** Affects existing Indian users equally; changing it churns every date in the app. |
+| C4 | Phone validation too tight | **Fixed.** 7–20 characters. |
+| C5 | WhatsApp consent inferred | **Fixed** outside India; India unchanged. |
+| E | Data residency / APP 8 | **Open — not a code item.** |
+
+Two things that were not in the original audit and were fixed alongside the
+money path, because they are the same class of bug:
+
+* **`billing_cycle` was taken from the request body**, exactly as `plan_tier`
+  once was. Pay for one month, post back `annual`, get 365 days of access.
+  Orders now stamp the cycle in their Razorpay notes and
+  `/api/settings/billing/verify` reads it back.
+* **The invoice amount came from the browser.** A customer's copy of a
+  financial record was whatever their page claimed. `readPaidAmount()` now
+  takes it from the Razorpay order.
+
+Still INR-only by design: the ₹499 Professional Setup & Onboarding fee. It is
+a separate concierge product with no overseas price, and an international card
+can pay an INR order now that international payments are on.
 
 ---
 

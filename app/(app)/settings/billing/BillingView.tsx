@@ -160,9 +160,12 @@ export function BillingView({ orgName, currentPlan, status, subscriptionId, tria
           key:         data.key_id,
           order_id:    data.order_id,
           amount:      data.amount,
-          currency:    'INR',
+          // From the server. Hardcoding 'INR' here is half of how an
+          // Australian firm came to be quoted A$115 and charged ₹2,948.82:
+          // the page priced in one currency and the checkout in another.
+          currency:    data.currency ?? 'INR',
           name:        'upFloat',
-          description: `${plan.charAt(0).toUpperCase() + plan.slice(1)} Plan — First month (discounted)`,
+          description: data.description ?? `${plan.charAt(0).toUpperCase() + plan.slice(1)} Plan — First month (discounted)`,
           image:       '/favicon.svg',
           prefill:     { name: data.org_name, email: data.email },
           theme:       { color: '#0d9488' },
@@ -178,6 +181,7 @@ export function BillingView({ orgName, currentPlan, status, subscriptionId, tria
                 coupon_code:         data.coupon_code,
                 billing_cycle:       data.billing_cycle,
                 amount_paise:        data.amount,
+                currency:            data.currency,
               }),
             })
             if (verifyRes.ok) {
@@ -199,7 +203,7 @@ export function BillingView({ orgName, currentPlan, status, subscriptionId, tria
           key:             data.key_id,
           subscription_id: data.subscription_id,
           name:            'upFloat',
-          description:     `${plan.charAt(0).toUpperCase() + plan.slice(1)} Plan — Monthly`,
+          description:     data.description ?? `${plan.charAt(0).toUpperCase() + plan.slice(1)} Plan — Monthly`,
           image:           '/favicon.svg',
           prefill:         { name: data.org_name, email: data.email },
           theme:           { color: '#0d9488' },
@@ -547,6 +551,14 @@ export function BillingView({ orgName, currentPlan, status, subscriptionId, tria
               Switch to annual
             </button>
           </div>
+        )}
+
+        {!annual && countryProfile.currency !== 'INR' && (
+          <p style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 14, textAlign: 'center' }}>
+            Monthly plans outside India are charged one month at a time and do not
+            auto-renew — you will need to renew from this page. Annual billing is a
+            single payment for the year.
+          </p>
         )}
 
         <p style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 16, textAlign: 'center' }}>

@@ -4,6 +4,7 @@ import {
   VALID_PLAN_TIERS,
   isValidPlanTier,
   readPlanNotes,
+  readPaidAmount,
   razorpayLookupUrl,
 } from '../lib/billing/planNotes.ts'
 
@@ -33,22 +34,43 @@ describe('readPlanNotes', () => {
         amount: 958800,
         notes: { org_id: 'org-1', plan_tier: 'starter', type: 'plan_upgrade' },
       }),
-      { orgId: 'org-1', planTier: 'starter' },
+      // billingCycle is null: this order predates the notes carrying one.
+      { orgId: 'org-1', planTier: 'starter', billingCycle: null },
     )
   })
 
   test('reads them from a subscription too', () => {
     assert.deepEqual(
       readPlanNotes({ id: 'sub_abc', notes: { org_id: 'org-2', plan_tier: 'business' } }),
-      { orgId: 'org-2', planTier: 'business' },
+      { orgId: 'org-2', planTier: 'business', billingCycle: null },
     )
   })
 
   test('trims surrounding whitespace on org_id', () => {
     assert.deepEqual(
       readPlanNotes({ notes: { org_id: '  org-3  ', plan_tier: 'pro' } }),
-      { orgId: 'org-3', planTier: 'pro' },
+      { orgId: 'org-3', planTier: 'pro', billingCycle: null },
     )
+  })
+
+  test('reads the billing cycle when the order carries one', () => {
+    assert.deepEqual(
+      readPlanNotes({ notes: { org_id: 'org-4', plan_tier: 'pro', billing_cycle: 'annual' } }),
+      { orgId: 'org-4', planTier: 'pro', billingCycle: 'annual' },
+    )
+    assert.deepEqual(
+      readPlanNotes({ notes: { org_id: 'org-5', plan_tier: 'pro', billing_cycle: 'monthly' } }),
+      { orgId: 'org-5', planTier: 'pro', billingCycle: 'monthly' },
+    )
+  })
+
+  test('a junk billing_cycle reads as null, never as annual', () => {
+    // Null makes the caller fall back and log. Anything that coerced to
+    // 'annual' would hand out a year of access for one month's money.
+    for (const bad of ['yearly', 'ANNUAL', '', 12, true, null]) {
+      const r = readPlanNotes({ notes: { org_id: 'o', plan_tier: 'pro', billing_cycle: bad } })
+      assert.equal(r?.billingCycle, null, `expected ${JSON.stringify(bad)} to read as null`)
+    }
   })
 
   test('returns null when the entity is missing or not an object', () => {

@@ -1,3 +1,5 @@
+import { getCountry } from '../../locale/countries'
+
 interface GstDetails {
   gstin?:       string | null
   legal_name?:  string | null
@@ -14,8 +16,16 @@ export interface InvoiceProps {
   orgName:         string
   gstDetails?:     GstDetails | null
   itemDescription: string     // e.g. "upFloat Pro Plan — Monthly"
-  amountPaise:     number     // GST-inclusive total charged on Razorpay
+  amountPaise:     number     // tax-inclusive total charged, in minor units
   paymentId:       string     // razorpay payment id for reference
+  /**
+   * ISO country code of the buying org. Decides the currency this invoice is
+   * written in and whether an Indian GST line belongs on it at all.
+   *
+   * Omitted means India, which is what the MSME pack flow relies on — it is
+   * INR-only and its invoices must not change.
+   */
+  countryCode?:    string
 }
 
 const ACCENT    = '#0d9488'
@@ -28,13 +38,28 @@ export function paymentInvoiceSubject(p: Pick<InvoiceProps, 'invoiceNumber'>): s
 }
 
 export function paymentInvoiceHtml(p: InvoiceProps): string {
-  // Amount breakdown: Razorpay charges GST-inclusive; reverse-calculate base + GST
+  // Amount breakdown. The gateway is charged tax-inclusive, so the base is
+  // reverse-calculated — but only where there is tax to reverse out. India is
+  // 0.18 and the arithmetic below is byte-for-byte what it always was;
+  // everywhere else the rate is 0, the total IS the base, and the two tax
+  // rows are dropped rather than printed as zero.
+  const profile  = getCountry(p.countryCode)
+  const taxRate  = profile.gstRate
   const totalRs  = p.amountPaise / 100
-  const baseRs   = Math.round((p.amountPaise / 1.18)) / 100
+  const baseRs   = taxRate > 0 ? Math.round(p.amountPaise / (1 + taxRate)) / 100 : totalRs
   const igstRs   = Math.round(totalRs * 100 - baseRs * 100) / 100
 
-  const fmt = (n: number) =>
-    `₹${n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+  const fmt = (n: number) => {
+    const s = new Intl.NumberFormat(profile.locale, {
+      style: 'currency', currency: profile.currency,
+      minimumFractionDigits: 2, maximumFractionDigits: 2,
+    }).format(n)
+    // en-AU renders AUD as a bare '$', and so do en-CA and en-SG for their
+    // own dollars. On an invoice issued from India to a firm abroad that
+    // reads as US dollars. India keeps its unadorned ₹ — byte-for-byte what
+    // it printed before — and every other currency carries its ISO code.
+    return profile.currency === 'INR' ? s : `${s} ${profile.currency}`
+  }
 
   const buyerName    = p.gstDetails?.legal_name || p.orgName
   const buyerGstin   = p.gstDetails?.gstin?.trim().toUpperCase() || ''
@@ -51,6 +76,27 @@ export function paymentInvoiceHtml(p: InvoiceProps): string {
   const buyerGstRow = buyerGstin
     ? `<p style="margin:2px 0;font-size:12px;color:#475569">GSTIN: <strong>${buyerGstin}</strong></p>`
     : ''
+
+  // No tax, no tax rows: 'IGST @ 18%  ₹0.00' on an Australian invoice is
+  // worse than silence, and a zero subtotal line repeating the total is noise.
+  const taxRows = taxRate > 0
+    ? `<tr>
+              <td style="padding:6px 0;font-size:13px;color:#64748b">Subtotal (excl. GST)</td>
+              <td style="padding:6px 0 6px 24px;font-size:13px;text-align:right">${fmt(baseRs)}</td>
+            </tr>
+            <tr>
+              <td style="padding:6px 0;font-size:13px;color:#64748b">IGST @ ${Math.round(taxRate * 100)}%</td>
+              <td style="padding:6px 0 6px 24px;font-size:13px;text-align:right">${fmt(igstRs)}</td>
+            </tr>`
+    : ''
+
+  // Factual, not a tax opinion. An invoice with no tax line and no
+  // explanation reads as an omission to the accountant receiving it. If a
+  // specific zero-rating declaration is required (LUT reference and so on),
+  // it belongs here — that wording is a filing decision, not a code one.
+  const exportNote = taxRate > 0
+    ? ''
+    : `<p style="margin:8px 0 0;font-size:11px;color:#94a3b8">Supplied from India. No Indian GST has been charged on this invoice.</p>`
 
   return `<!DOCTYPE html><html>
 <body style="margin:0;padding:0;background:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;color:#0f172a">
@@ -129,14 +175,7 @@ export function paymentInvoiceHtml(p: InvoiceProps): string {
       <tr>
         <td align="right" style="padding:16px 0 0">
           <table style="min-width:240px">
-            <tr>
-              <td style="padding:6px 0;font-size:13px;color:#64748b">Subtotal (excl. GST)</td>
-              <td style="padding:6px 0 6px 24px;font-size:13px;text-align:right">${fmt(baseRs)}</td>
-            </tr>
-            <tr>
-              <td style="padding:6px 0;font-size:13px;color:#64748b">IGST @ 18%</td>
-              <td style="padding:6px 0 6px 24px;font-size:13px;text-align:right">${fmt(igstRs)}</td>
-            </tr>
+            ${taxRows}
             <tr style="border-top:2px solid #0f172a">
               <td style="padding:10px 0 0;font-size:15px;font-weight:700;color:#0f172a">Total</td>
               <td style="padding:10px 0 0 24px;font-size:15px;font-weight:700;text-align:right;color:${ACCENT}">${fmt(totalRs)}</td>
@@ -153,6 +192,7 @@ export function paymentInvoiceHtml(p: InvoiceProps): string {
       <p style="margin:0;font-size:13px;color:#16a34a;font-weight:700">✓ Payment received — this is your tax invoice</p>
       <p style="margin:4px 0 0;font-size:12px;color:#475569">Powered by Razorpay · Payment ID: ${p.paymentId}</p>
     </div>
+    ${exportNote}
   </td></tr>
 
   <!-- Footer -->

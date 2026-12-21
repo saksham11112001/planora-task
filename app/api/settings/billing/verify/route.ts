@@ -10,7 +10,7 @@ import type { NextRequest }   from 'next/server'
 import { createHmac }         from 'node:crypto'
 import { getApiOrgMembership } from '@/lib/supabase/apiActiveOrg'
 import { sendInvoiceEmail }   from '@/lib/email/send'
-import { readPlanNotes, razorpayLookupUrl } from '@/lib/billing/planNotes'
+import { readPlanNotes, readPaidAmount, razorpayLookupUrl } from '@/lib/billing/planNotes'
 
 export async function POST(req: NextRequest) {
   const supabase = await createClient()
@@ -119,13 +119,32 @@ export async function POST(req: NextRequest) {
     .maybeSingle()
   if (existing) return NextResponse.json({ success: true, plan_tier: planTier })
 
+  // How long this buys, taken from the ORDER rather than the request body.
+  // The body was the only source before, which is the plan-tier hole in
+  // another shape: pay for one month, post back billing_cycle:'annual', get
+  // 365 days. Orders raised from now on carry the cycle in their notes; an
+  // order already in flight when this deployed carries nothing, so those fall
+  // back to the claim and say so in the log.
+  const paidCycle = paidFor.billingCycle
+  if (!isSubscription && paidCycle === null) {
+    console.warn('[billing/verify] order carries no billing_cycle — trusting the client', {
+      claimed: billing_cycle, payment_id: razorpay_payment_id, org_id: mb.org_id,
+    })
+  } else if (!isSubscription && paidCycle !== billing_cycle) {
+    console.warn('[billing/verify] client billing_cycle did not match the order', {
+      claimed: billing_cycle, actual: paidCycle,
+      payment_id: razorpay_payment_id, org_id: mb.org_id,
+    })
+  }
+  const effectiveCycle = paidCycle ?? billing_cycle
+
   // Access duration: subscriptions are perpetual (managed via webhook); one-time orders get 365 or 30 days
   const orgUpdate: Record<string, any> = { plan_tier: planTier, status: 'active' }
   if (isSubscription) {
     orgUpdate.subscription_id = razorpay_subscription_id
     // trial_ends_at is intentionally not set for subscriptions — webhook handles renewal
   } else {
-    const daysAccess = billing_cycle === 'annual' ? 365 : 30
+    const daysAccess = effectiveCycle === 'annual' ? 365 : 30
     orgUpdate.trial_ends_at = new Date(Date.now() + daysAccess * 24 * 60 * 60 * 1000).toISOString()
   }
   await admin.from('organisations').update(orgUpdate).eq('id', mb.org_id)
@@ -167,15 +186,22 @@ export async function POST(req: NextRequest) {
 
   // Send tax invoice email (best-effort — never block payment success)
   try {
-    const [{ data: gstRow }, { data: orgRow }] = await Promise.all([
+    const [{ data: gstRow }, { data: orgRow }, { data: localeRow }] = await Promise.all([
       admin.from('org_feature_settings').select('config')
         .eq('org_id', mb.org_id).eq('feature_key', 'billing_gst').maybeSingle(),
       admin.from('organisations').select('name').eq('id', mb.org_id).maybeSingle(),
+      admin.from('org_settings').select('locale').eq('org_id', mb.org_id).maybeSingle(),
     ])
     const gstDetails = gstRow?.config as any ?? null
     const orgName    = orgRow?.name ?? ''
+    const country    = (localeRow as any)?.locale?.country ?? 'IN'
     const planLabel  = `upFloat ${planTier.charAt(0).toUpperCase() + planTier.slice(1)} Plan`
-    const cycle      = isSubscription ? 'Monthly (autopay)' : billing_cycle === 'annual' ? 'Annual' : 'Monthly'
+    const cycle      = isSubscription ? 'Monthly (autopay)' : effectiveCycle === 'annual' ? 'Annual' : 'Monthly'
+
+    // What Razorpay recorded, not what the page posted. The invoice is a
+    // financial record and it was being built from a number the browser
+    // supplied. Subscriptions carry no amount, so those still fall back.
+    const paid = readPaidAmount(entity)
     const invoiceNum = `INV-${new Date().toISOString().slice(0,10).replace(/-/g,'')}-${Math.random().toString(36).slice(2,8).toUpperCase()}`
 
     await sendInvoiceEmail({
@@ -185,7 +211,8 @@ export async function POST(req: NextRequest) {
       orgName,
       gstDetails,
       itemDescription: `${planLabel} — ${cycle}`,
-      amountPaise:     amount_paise ?? 0,
+      amountPaise:     paid?.amountMinor ?? amount_paise ?? 0,
+      countryCode:     country,
       paymentId:       razorpay_payment_id,
     })
   } catch { /* invoice failure must never block the payment success response */ }
