@@ -6,11 +6,13 @@ import { sendClientUploadNotifyEmail }            from '@/lib/email/send'
 import { fmtDate }                                from '@/lib/utils/format'
 import { getOrgNotifMode, queueNotification }     from '@/lib/email/queue'
 import type { BatchTaskEntry }                    from '@/lib/email/templates/clientDocReminder'
+import { todayInCountry }                         from '@/lib/locale/countries'
+import { localCronTriggers, orgScopeAtLocalTime }  from '../orgClock'
 
 const APP_URL = process.env.NEXT_PUBLIC_APP_URL ?? 'https://upfloat.co'
 
 /**
- * Fires daily at 7:00 AM IST (1:30 AM UTC).
+ * Fires daily at 7:40 AM in each org's own timezone.
  *
  * For each active ca_task_instance that is not completed:
  *  1. Computes collection_deadline = due_date − 2 days
@@ -32,10 +34,12 @@ export const clientDocReminders = inngest.createFunction(
     concurrency: { limit: 1 },
   },
   [
-    // 7:40 AM IST. Staggered off 7:00, where this collided with the recurring
+    // 7:40 AM local. Staggered off 7:00, where this collided with the recurring
     // and CA compliance spawns — three full-table walks at once on one
-    // shared-CPU database.
-    { cron: '10 2 * * *' },
+    // shared-CPU database. One trigger per timezone group; the first is
+    // 'TZ=Asia/Kolkata 40 7 * * *', the same instant as the '10 2 * * *' UTC
+    // expression it replaces, and the stagger is preserved in every zone.
+    ...localCronTriggers(7, 40),
     { event: 'client/document-uploaded' },
   ],
   async ({ event, step }) => {
@@ -109,10 +113,16 @@ export const clientDocReminders = inngest.createFunction(
     }
 
     // ── Branch: daily reminder cron ─────────────────────────────────────────
+    // (reached only on a cron firing — the event branch above has returned)
     const admin = createAdminClient()
 
-    const nowIST = new Date(Date.now() + 5.5 * 60 * 60 * 1000)
-    const today  = nowIST.toISOString().split('T')[0]
+    // Whose 7:40 is it? Most firings belong to a zone with no orgs in it.
+    const scope = await orgScopeAtLocalTime(admin, 7, 40)
+    if (!scope) return { skipped: 'no country at 07:40 local' }
+    if (scope.onlyOrgIds?.length === 0) return { skipped: `no orgs in ${scope.countries.join(',')}` }
+
+    // Every country in one firing shares a clock, so any one gives the date.
+    const today = todayInCountry(scope.countries[0])
 
     // Fetch all non-completed ca_task_instances with task + assignment data
     const instances = await step.run('fetch-active-instances', async () => {
@@ -134,7 +144,10 @@ export const clientDocReminders = inngest.createFunction(
         .not('task.status', 'eq', 'completed')
         .not('task', 'is', null)
       if (error) console.error('[clientDocReminders] fetch error:', error.message)
-      return data ?? []
+      // Only the orgs this firing covers. Everything downstream — clients,
+      // org names, doc types — is derived from this list, so one filter here
+      // keeps a firm abroad from being chased at India's 7:40 as well as its own.
+      return (data ?? []).filter((i: any) => scope.includes(i.org_id as string))
     })
 
     // Fetch clients (need email)

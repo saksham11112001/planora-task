@@ -31,16 +31,22 @@ what is true now.
 | B1 | Currency flips to ₹ on first settings save | **Fixed.** Onboarding writes `org_settings.locale` at org creation. |
 | B2 | Onboarding discards the country | **Fixed.** `countryCodeFromName()` resolves it to an ISO code. |
 | B3 | "Sets your workspace timezone" is untrue | **Copy fixed.** The claim is gone; the underlying IST anchoring is not. |
-| B4 | `fiscalYearStart` is dead | **Open.** `financialYearOf()` still hardcodes April. Moot while the compliance module is India-only (B5). |
+| B4 | `fiscalYearStart` is dead | **Fixed.** `financialYearOf`, `financialYearOptions` and `rebaseDatesToFy` take a country and pivot on its first month; a January start is labelled as the calendar year it is. Omitting the country is India, asserted identical in `tests/caFinancialYear.test.ts`. The compliance module still asks for India's, which is correct — its catalogue *is* India's. |
 | B5 | ICAI catalogue not gated by country | **Fixed.** Gated at org creation and in `useOrgSettings`. |
-| B6 | Every cron is IST-anchored | **Open.** Needs per-org scheduling. The UI no longer claims otherwise. |
+| B6 | Every cron is IST-anchored | **Fixed for the six jobs that shape the working day** — recurring spawn, CA compliance spawn, client-document reminders, due-soon/overdue/escalation, and both digests. Each has one cron trigger per timezone group and processes only the orgs whose local time it is; see `lib/inngest/orgClock.ts`. India's firing instant is unchanged. Lifecycle and ops jobs (trial expiry, onboarding nudges, re-engagement, backups, retention, weekly usage) are still IST-anchored — their timing matters far less and each one added is another chance to break a live job. |
 | C1 | `fmtDate` hardcodes `en-US` | **Open.** Affects existing Indian users equally; changing it churns every date in the app. |
 | C4 | Phone validation too tight | **Fixed.** 7–20 characters. |
 | C5 | WhatsApp consent inferred | **Fixed** outside India; India unchanged. |
 | E | Data residency / APP 8 | **Open — not a code item.** |
 
-Two things that were not in the original audit and were fixed alongside the
-money path, because they are the same class of bug:
+Three things that were not in the original audit and were fixed alongside it,
+because they are the same class of bug:
+
+* **"Due in N hours" was measured against midnight in Mumbai.** The due-soon
+  reminder parsed the deadline as `${dueDate}T23:59:59+05:30` for everyone.
+  It now ends the day where the org is.
+
+And two on the money path:
 
 * **`billing_cycle` was taken from the request body**, exactly as `plan_tier`
   once was. Pay for one month, post back `annual`, get 365 days of access.

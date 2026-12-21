@@ -4,12 +4,21 @@ import { sendDueSoonEmail, sendEscalationEmail, sendApprovalDigestEmail } from '
 import { acquireEmailSlot }                        from '@/lib/email/gate'
 import { waTaskDueSoon, waTaskOverdue } from '@/lib/whatsapp/send'
 import { getOrgNotifMode, queueNotification } from '@/lib/email/queue'
+import { todayInCountry }          from '@/lib/locale/countries'
+import { endOfLocalDayMs, localCronTriggers, orgScopeAtLocalTime } from '../orgClock'
 
 /**
- * Runs every day at 8:00 AM IST (2:30 AM UTC)
+ * Runs at 8:00 AM in each org's own timezone.
  * 1. Tasks due in 1–3 days → due-soon reminder to assignee
  * 2. Tasks overdue by exactly 1 day → escalation alert to manager
  * 3. Tasks overdue (any) → WhatsApp overdue ping to assignee (if opted in)
+ *
+ * One cron trigger per timezone group; the first is 'TZ=Asia/Kolkata 0 8 * * *',
+ * the same instant as the '30 2 * * *' UTC expression it replaces.
+ *
+ * "Overdue" is decided on the org's own calendar now too. A task due the 21st
+ * counted as overdue from 8 AM IST, which is still the 20th in Toronto — the
+ * assignee was chased for being late on something not yet due where they are.
  */
 export const dailyReminders = inngest.createFunction(
   {
@@ -17,36 +26,60 @@ export const dailyReminders = inngest.createFunction(
     name:        'Daily: due-soon + overdue + escalation',
     concurrency: { limit: 1 },
   },
-  { cron: '30 2 * * *' }, // 8:00 AM IST
+  localCronTriggers(8, 0),
 
   async ({ step }) => {
     const admin = createAdminClient()
     const now   = new Date()
-    const today = now.toISOString().split('T')[0]
+
+    // Whose 8 AM is it? This function has one trigger per timezone, so most
+    // of its runs belong to a zone with no orgs in it and do nothing.
+    const scope = await orgScopeAtLocalTime(admin, 8, 0)
+    const nil = { due_soon_count: 0, escalation_count: 0, overdue_wa_count: 0, approver_digest_count: 0 }
+    if (!scope) return { ...nil, skipped: 'no country at 08:00 local' }
+    if (scope.onlyOrgIds?.length === 0) return { ...nil, skipped: `no orgs in ${scope.countries.join(',')}` }
+
+    // Every country in a single firing shares a clock — tests/orgClock.test.ts
+    // keeps that true — so any one of them gives the date for all of them.
+    const today = todayInCountry(scope.countries[0])
+
+    // Day arithmetic from the org's own date rather than from UTC "now". Noon
+    // keeps the shift clear of any daylight-saving boundary.
+    const dayOffset = (days: number) =>
+      new Date(Date.parse(`${today}T12:00:00Z`) + days * 86400000).toISOString().split('T')[0]
 
     // Due-soon window: tasks due in 1, 2, or 3 days
-    const in1day = new Date(now.getTime() + 1 * 86400000).toISOString().split('T')[0]
-    const in3day = new Date(now.getTime() + 3 * 86400000).toISOString().split('T')[0]
+    const in1day = dayOffset(1)
+    const in3day = dayOffset(3)
 
     // Escalation window: tasks overdue by exactly 1 day
-    const yesterday = new Date(now.getTime() - 1 * 86400000).toISOString().split('T')[0]
+    const yesterday = dayOffset(-1)
 
     // ── Step 1: Due-soon tasks (due in 1–3 days) ──────────────────────
     const dueSoonTasks = await step.run('fetch-due-soon-tasks', async () => {
-      const { data: tasks } = await admin.from('tasks')
+      // Restricted to this firing only when it is NOT the default country.
+      // Leaving India's query untouched is the strongest guarantee that
+      // India's reminders still select the same rows; the few orgs elsewhere
+      // are removed by scope.includes() on the way out.
+      let q = admin.from('tasks')
         .select(`
           id, title, due_date, project_id, org_id,
           assignee:users!tasks_assignee_id_fkey(id, name, email, phone_number, whatsapp_opted_in),
           project:projects(name),
           org:organisations!inner(name)
         `)
+      if (scope.onlyOrgIds) q = q.in('org_id', scope.onlyOrgIds)
+
+      const { data: tasks } = await q
         .in('status', ['todo', 'pending_senior', 'pending_client', 'in_progress'])
         .gte('due_date', in1day)
         .lte('due_date', in3day)
         .not('assignee_id', 'is', null)
         .eq('is_archived', false)
         .limit(500)   // cap per run — prevents memory blowout at scale
-      return tasks ?? []
+      // Drop any org that is not part of this firing. Without this, a firm
+      // abroad would be reminded at India's 8 AM as well as its own.
+      return (tasks ?? []).filter(t => scope.includes((t as any).org_id as string))
     })
 
     // Batch-fetch notification preferences for all unique assignees — avoids N+1 per task
@@ -74,10 +107,11 @@ export const dailyReminders = inngest.createFunction(
         const sendWA    = prefs?.via_whatsapp ?? false
 
         const dueDate   = task.due_date as string
-        // Parse due_date as IST end-of-day (23:59 IST = 18:29 UTC) so hoursLeft
-        // reflects the true deadline in IST, not UTC midnight which is 5.5h earlier.
-        const dueDateISTMs = new Date(`${dueDate}T23:59:59+05:30`).getTime()
-        const msLeft    = dueDateISTMs - now.getTime()
+        // End of the due day where the ASSIGNEE'S ORG is, not in India. This
+        // was `${dueDate}T23:59:59+05:30`, which told a Sydney firm how long
+        // was left until midnight in Mumbai.
+        const dueEndMs  = endOfLocalDayMs(scope.countryOf((task as any).org_id ?? ''), dueDate)
+        const msLeft    = dueEndMs - now.getTime()
         const hoursLeft = Math.max(0, Math.round(msLeft / 3600000))
 
         if (sendEmail) {
@@ -124,7 +158,7 @@ export const dailyReminders = inngest.createFunction(
 
     // ── Step 2: Escalation — tasks overdue by exactly 1 day → email manager ──
     const escalationTasks = await step.run('fetch-escalation-tasks', async () => {
-      const { data: tasks } = await admin.from('tasks')
+      let q = admin.from('tasks')
         .select(`
           id, title, due_date, project_id,
           assignee:users!tasks_assignee_id_fkey(id, name, email),
@@ -134,13 +168,18 @@ export const dailyReminders = inngest.createFunction(
           org:organisations!inner(name),
           org_id
         `)
+      if (scope.onlyOrgIds) q = q.in('org_id', scope.onlyOrgIds)
+
+      const { data: tasks } = await q
         .in('status', ['todo', 'pending_senior', 'pending_client', 'in_progress'])
         .lte('due_date', yesterday)
-        .gte('due_date', new Date(now.getTime() - 3 * 86400000).toISOString().split('T')[0])
+        .gte('due_date', dayOffset(-3))
         .not('assignee_id', 'is', null)
         .eq('is_archived', false)
         .limit(300)
-      return tasks ?? []
+      // Drop any org that is not part of this firing. Without this, a firm
+      // abroad would be reminded at India's 8 AM as well as its own.
+      return (tasks ?? []).filter(t => scope.includes((t as any).org_id as string))
     })
 
     // Batch-fetch overdue prefs for all unique users in escalation tasks
@@ -241,19 +280,24 @@ export const dailyReminders = inngest.createFunction(
 
     // ── Step 3: General overdue → WhatsApp ping to assignee ──────────────
     const overdueTasks = await step.run('fetch-overdue-tasks', async () => {
-      const { data: tasks } = await admin.from('tasks')
+      let q = admin.from('tasks')
         .select(`
-          id, title, due_date, project_id,
+          id, title, due_date, project_id, org_id,
           assignee:users!tasks_assignee_id_fkey(id, name, email, phone_number, whatsapp_opted_in),
           project:projects(name),
           org:organisations!inner(name)
         `)
+      if (scope.onlyOrgIds) q = q.in('org_id', scope.onlyOrgIds)
+
+      const { data: tasks } = await q
         .in('status', ['todo', 'pending_senior', 'pending_client', 'in_progress'])
         .lt('due_date', today)
         .not('assignee_id', 'is', null)
         .eq('is_archived', false)
         .limit(200)
-      return tasks ?? []
+      // Drop any org that is not part of this firing. Without this, a firm
+      // abroad would be reminded at India's 8 AM as well as its own.
+      return (tasks ?? []).filter(t => scope.includes((t as any).org_id as string))
     })
 
     // Batch-fetch WhatsApp prefs for all unique overdue assignees
@@ -294,7 +338,7 @@ export const dailyReminders = inngest.createFunction(
     // ── Step 4: Morning digest for approvers — pending approval tasks ────────
     const approverDigestCount = await step.run('approver-morning-digest', async () => {
       // Find all tasks pending approval, grouped by approver
-      const { data: pendingTasks } = await admin.from('tasks')
+      let q = admin.from('tasks')
         .select(`
           id, title, due_date, project_id, org_id,
           approver_id,
@@ -302,17 +346,22 @@ export const dailyReminders = inngest.createFunction(
           assignee:users!tasks_assignee_id_fkey(id, name),
           org:organisations!inner(name)
         `)
+      if (scope.onlyOrgIds) q = q.in('org_id', scope.onlyOrgIds)
+
+      const { data: pendingTasks } = await q
         .eq('status', 'in_review')
         .eq('approval_status', 'pending')
         .not('approver_id', 'is', null)
         .eq('is_archived', false)
         .limit(500)
 
-      if (!pendingTasks || pendingTasks.length === 0) return 0
+      const scopedPending = (pendingTasks ?? []).filter(
+        t => scope.includes((t as any).org_id as string))
+      if (scopedPending.length === 0) return 0
 
       // Group by approver
       const byApprover = new Map<string, { approver: any; tasks: any[] }>()
-      for (const t of pendingTasks) {
+      for (const t of scopedPending) {
         const approver = (t as any).approver as any
         if (!approver?.email) continue
         const key = approver.id
