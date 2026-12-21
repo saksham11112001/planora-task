@@ -33,6 +33,8 @@ const APP_URL = process.env.NEXT_PUBLIC_APP_URL ?? 'https://upfloat.co'
 // is the year the firm bought a pack for in order to file it.
 export const msmeReminders = inngest.createFunction(
   { id: 'msme-reminders', name: 'MSME — vendor reminder emails' },
+  // Stays on IST deliberately. The MSME pack is an India-only product with
+  // India-only statutory deadlines, so every recipient is on this clock.
   { cron: 'TZ=Asia/Kolkata 0 10 * * *' },
   async ({ step }) => {
     const admin = createAdminClient()

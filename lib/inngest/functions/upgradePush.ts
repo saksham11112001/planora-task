@@ -2,6 +2,7 @@ import { inngest }          from '../client'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { sendUpgradePushEmail } from '@/lib/email/send'
 import { acquireEmailSlot }  from '@/lib/email/gate'
+import { localCronTriggers, orgScopeAtLocalTime } from '../orgClock'
 
 // Plan limits (must stay in sync with any limit checks in API routes)
 const PLAN_LIMITS = {
@@ -14,24 +15,33 @@ const PLAN_LIMITS = {
 type LimitedPlan = 'free' | 'starter' | 'pro'
 
 /**
- * Runs daily at 11 AM IST.
+ * Runs daily at 11 AM in each org's own timezone.
  * Checks free and starter orgs against their plan limits.
  * If any limit is ≥ 90% used, emails the owner once (per limit type per day).
  */
 export const upgradePush = inngest.createFunction(
   { id: 'upgrade-push', name: 'Upgrade push — plan limit alerts', concurrency: { limit: 1 } },
-  { cron: 'TZ=Asia/Kolkata 0 11 * * *' },
+  localCronTriggers(11, 0),
   async () => {
     const admin = createAdminClient()
 
-    const { data: orgs } = await admin
+    // Whose 11 AM is it? One trigger per timezone, so most runs do nothing.
+    const scope = await orgScopeAtLocalTime(admin, 11, 0)
+    if (!scope) return { sent: 0, skipped: 'no country at 11:00 local' }
+    if (scope.onlyOrgIds?.length === 0) return { sent: 0, skipped: `no orgs in ${scope.countries.join(',')}` }
+
+    let q = admin
       .from('organisations')
       .select('id, name, plan_tier')
+    if (scope.onlyOrgIds) q = q.in('id', scope.onlyOrgIds)
+
+    const { data: orgsAll } = await q
       .in('plan_tier', ['free', 'starter'])
       .eq('status', 'active')
       .limit(1000)
 
-    if (!orgs?.length) return { sent: 0 }
+    const orgs = (orgsAll ?? []).filter(o => scope.includes(o.id as string))
+    if (!orgs.length) return { sent: 0 }
 
     let sent = 0
     for (const org of orgs) {

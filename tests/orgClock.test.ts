@@ -61,6 +61,19 @@ describe('cron triggers', () => {
     assert.equal(localCronTriggers(18, 0)[0].cron, 'TZ=Asia/Kolkata 0 18 * * *')
   })
 
+  test('a weekly or monthly job keeps its day, in local terms', () => {
+    // 'Tuesday 10:30' has to mean Tuesday where the reader is. At 10:30 on a
+    // Sydney Tuesday it is still Monday evening in UTC, so a fixed-UTC weekly
+    // cron would reach half the world on the wrong day.
+    assert.equal(localCronTriggers(10, 30, { dayOfWeek: '2' })[0].cron,
+      'TZ=Asia/Kolkata 30 10 * * 2')
+    assert.equal(localCronTriggers(9, 0, { dayOfMonth: '1' })[0].cron,
+      'TZ=Asia/Kolkata 0 9 1 * *')
+    for (const t of localCronTriggers(10, 30, { dayOfWeek: '2' })) {
+      assert.match(t.cron, /^TZ=\S+ 30 10 \* \* 2$/)
+    }
+  })
+
   test('one trigger per zone group, all at the same local time', () => {
     const triggers = localCronTriggers(7, 0)
     assert.equal(triggers.length, scheduleZones().length)

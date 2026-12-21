@@ -2,32 +2,44 @@ import { inngest }          from '../client'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { sendOnboardingNudgeEmail } from '@/lib/email/send'
 import { acquireEmailSlot }  from '@/lib/email/gate'
+import { localCronTriggers, orgScopeAtLocalTime } from '../orgClock'
 
 /**
- * Runs daily at 9:30 AM IST.
+ * Runs daily at 9:30 AM in each org's own timezone.
  * Finds org owners whose account is 3–5 days old and haven't completed setup.
  * Sends a checklist nudge email showing what's done and what's left.
  * Only sent once (acquireEmailSlot with 'onboarding_nudge' as key).
  */
 export const onboardingNudge = inngest.createFunction(
   { id: 'onboarding-nudge', name: 'Onboarding nudge — setup checklist', concurrency: { limit: 1 } },
-  { cron: 'TZ=Asia/Kolkata 30 9 * * *' },
+  localCronTriggers(9, 30),
   async () => {
     const admin = createAdminClient()
     const now   = new Date()
+
+    // Whose 9:30 is it? One trigger per timezone, so most runs do nothing.
+    const scope = await orgScopeAtLocalTime(admin, 9, 30)
+    if (!scope) return { sent: 0, skipped: 'no country at 09:30 local' }
+    if (scope.onlyOrgIds?.length === 0) return { sent: 0, skipped: `no orgs in ${scope.countries.join(',')}` }
 
     // Orgs created 3–5 days ago
     const from5d = new Date(now.getTime() - 5 * 86400000).toISOString()
     const from3d = new Date(now.getTime() - 3 * 86400000).toISOString()
 
-    const { data: recentOrgs } = await admin
+    // The 3–5 day window is an absolute span, not a calendar one, so it needs
+    // no localising — only the hour the nudge lands at does.
+    let q = admin
       .from('organisations')
       .select('id, name, created_at')
+    if (scope.onlyOrgIds) q = q.in('id', scope.onlyOrgIds)
+
+    const { data: recentAll } = await q
       .gte('created_at', from5d)
       .lt('created_at', from3d)
       .limit(200)
 
-    if (!recentOrgs?.length) return { sent: 0 }
+    const recentOrgs = (recentAll ?? []).filter(o => scope.includes(o.id as string))
+    if (!recentOrgs.length) return { sent: 0 }
 
     let sent = 0
     for (const org of recentOrgs) {

@@ -123,9 +123,20 @@ export function endOfLocalDayMs(countryCode: string | null | undefined, dateStr:
 /**
  * Cron triggers that fire at `hour:minute` LOCAL TIME in every zone a country
  * profile uses. Hand the result straight to inngest.createFunction().
+ *
+ * `dayOfWeek` / `dayOfMonth` carry the weekly and monthly jobs. The day is
+ * the LOCAL day in each zone, which is the point: 'Tuesday 10:30' means
+ * Tuesday where the reader is, not Tuesday in Mumbai — and at 10:30 Tuesday
+ * in Sydney it is still Monday evening in UTC.
  */
-export function localCronTriggers(hour: number, minute: number): { cron: string }[] {
-  return scheduleZones().map(zone => ({ cron: `TZ=${zone} ${minute} ${hour} * * *` }))
+export function localCronTriggers(
+  hour: number,
+  minute: number,
+  opts: { dayOfMonth?: string; dayOfWeek?: string } = {},
+): { cron: string }[] {
+  const dom = opts.dayOfMonth ?? '*'
+  const dow = opts.dayOfWeek  ?? '*'
+  return scheduleZones().map(zone => ({ cron: `TZ=${zone} ${minute} ${hour} ${dom} * ${dow}` }))
 }
 
 /**

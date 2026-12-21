@@ -6,10 +6,16 @@ import { engagementEmailHtml, engagementEmailText, engagementEmailSubject } from
 import { marketingUnsubUrl } from '@/lib/email/marketingToken'
 import { unsubscribeHeaders } from '@/lib/email/unsubscribeHeaders'
 import { chunk, fetchAllRows } from '@/lib/supabase/fetchAll'
+import { localCronTriggers, orgScopeAtLocalTime } from '../orgClock'
 
 /**
- * Weekly engagement email — Tuesday 10:30 AM IST (good open-rate slot,
- * clear of the Monday scramble and the 8:15 digest).
+ * Weekly engagement email — Tuesday 10:30 AM in each org's own timezone (good
+ * open-rate slot, clear of the Monday scramble and the 8:15 digest).
+ *
+ * Tuesday means Tuesday where the reader is. At 10:30 on a Sydney Tuesday it
+ * is still Monday evening in UTC, so one fixed cron reaches half the world on
+ * the wrong day — which for a marketing send is most of the point of picking
+ * Tuesday at all.
  *
  * Behaviour:
  *  - Recipients: active owners/admins of any org (the decision makers),
@@ -24,8 +30,8 @@ import { chunk, fetchAllRows } from '@/lib/supabase/fetchAll'
  *    send is not logged, so it retries next run.
  */
 export const engagementEmails = inngest.createFunction(
-  { id: 'engagement-weekly', name: 'Weekly engagement email (Tue 10:30 IST)', concurrency: { limit: 1 } },
-  { cron: 'TZ=Asia/Kolkata 30 10 * * 2' },
+  { id: 'engagement-weekly', name: 'Weekly engagement email (Tue 10:30 local)', concurrency: { limit: 1 } },
+  localCronTriggers(10, 30, { dayOfWeek: '2' }),
   async ({ step }) => {
     const cadence = Math.max(1, parseInt(process.env.ENGAGEMENT_CADENCE_WEEKS ?? '1', 10) || 1)
     if (cadence > 1) {
@@ -35,11 +41,17 @@ export const engagementEmails = inngest.createFunction(
 
     const admin = createAdminClient()
 
+    // Whose Tuesday morning is it? One trigger per timezone, so most runs of
+    // this function belong to a zone with nobody in it.
+    const scope = await orgScopeAtLocalTime(admin, 10, 30)
+    if (!scope) return { sent: 0, skipped: 'no country at 10:30 local' }
+    if (scope.onlyOrgIds?.length === 0) return { sent: 0, skipped: `no orgs in ${scope.countries.join(',')}` }
+
     // 1. Recipients: owners + admins with active memberships, deduped
     const recipients = await step.run('fetch-recipients', async () => {
       const { data } = await admin
         .from('org_members')
-        .select('user_id, users!org_members_user_id_fkey(id, name, email, marketing_opt_out)')
+        .select('user_id, org_id, users!org_members_user_id_fkey(id, name, email, marketing_opt_out)')
         .in('role', ['owner', 'admin'])
         .eq('is_active', true)
         .limit(2000)
@@ -50,6 +62,13 @@ export const engagementEmails = inngest.createFunction(
         if (!u?.email || seen.has(u.id)) continue
         seen.add(u.id)
         if (u.marketing_opt_out) continue
+        // A person has no timezone of their own, so their FIRST membership
+        // decides which Tuesday is theirs — deliberately the same membership
+        // the dedupe above already picked. Keying off "any org in this firing"
+        // instead would send someone who owns both an Indian and an Australian
+        // org two different items in one week, because the content selector
+        // hands out the first one they have not had yet.
+        if (!scope.includes((m as any).org_id as string)) continue
         out.push({ id: u.id, name: (u.name as string)?.split(' ')[0] || 'there', email: u.email })
       }
       return out

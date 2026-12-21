@@ -1,6 +1,24 @@
 import { inngest } from '../client'
 import { createAdminClient } from '@/lib/supabase/admin'
 
+/**
+ * ⚠️ THIS JOB HAS NEVER SENT A REMINDER. Do not trust its success reports.
+ *
+ * The insert at the bottom writes `type`, `payload` and `scheduled_for` to
+ * notification_queue. That table has none of those columns — it is
+ * (org_id, user_id, user_email, event_type, subject, created_at, sent_at),
+ * with user_id and user_email NOT NULL. So every insert is rejected twice
+ * over, and `.then(undefined, () => {})` swallows the rejection. The function
+ * walks every CA org's tasks each month, reports `{ sent: n }`, and delivers
+ * nothing.
+ *
+ * Left as-is rather than localised alongside the other scheduled jobs: giving
+ * a dead job the right firing time would be theatre, and deciding what it
+ * SHOULD send — an email to the client, or a queue row the digest can read —
+ * is a product call, not a mechanical fix. Its cron is also 09:00 UTC, not
+ * IST, because the TZ prefix was never added; that is moot while nothing is
+ * delivered.
+ */
 export const monthlyDocReminders = inngest.createFunction(
   { id: 'monthly-doc-reminders', name: 'Monthly Document Request Reminders' },
   { cron: '0 9 1 * *' },

@@ -33,7 +33,7 @@ what is true now.
 | B3 | "Sets your workspace timezone" is untrue | **Copy fixed.** The claim is gone; the underlying IST anchoring is not. |
 | B4 | `fiscalYearStart` is dead | **Fixed.** `financialYearOf`, `financialYearOptions` and `rebaseDatesToFy` take a country and pivot on its first month; a January start is labelled as the calendar year it is. Omitting the country is India, asserted identical in `tests/caFinancialYear.test.ts`. The compliance module still asks for India's, which is correct — its catalogue *is* India's. |
 | B5 | ICAI catalogue not gated by country | **Fixed.** Gated at org creation and in `useOrgSettings`. |
-| B6 | Every cron is IST-anchored | **Fixed for the six jobs that shape the working day** — recurring spawn, CA compliance spawn, client-document reminders, due-soon/overdue/escalation, and both digests. Each has one cron trigger per timezone group and processes only the orgs whose local time it is; see `lib/inngest/orgClock.ts`. India's firing instant is unchanged. Lifecycle and ops jobs (trial expiry, onboarding nudges, re-engagement, backups, retention, weekly usage) are still IST-anchored — their timing matters far less and each one added is another chance to break a live job. |
+| B6 | Every cron is IST-anchored | **Fixed for all eleven customer-facing jobs** — recurring spawn, CA compliance spawn, client-document reminders, due-soon/overdue/escalation, both digests, trial expiry, onboarding nudges, upgrade pushes, re-engagement and the weekly engagement email. Each has one cron trigger per timezone group and processes only the orgs whose local time it is; see `lib/inngest/orgClock.ts`. India's firing instant is unchanged in every case. **Still on one clock, deliberately:** the nightly backup and weekly retention sweep (one database, one run — six would do the same work six times), the weekly usage report (it goes to us, not customers), and the MSME reminder pass (India-only product, India-only deadlines). Each now says so at its cron line. |
 | C1 | `fmtDate` hardcodes `en-US` | **Open.** Affects existing Indian users equally; changing it churns every date in the app. |
 | C4 | Phone validation too tight | **Fixed.** 7–20 characters. |
 | C5 | WhatsApp consent inferred | **Fixed** outside India; India unchanged. |
@@ -55,6 +55,15 @@ And two on the money path:
 * **The invoice amount came from the browser.** A customer's copy of a
   financial record was whatever their page claimed. `readPaidAmount()` now
   takes it from the Razorpay order.
+
+One job found broken while converting the others, and left broken on purpose:
+**`monthlyDocReminders` has never sent a reminder.** It inserts `type`,
+`payload` and `scheduled_for` into `notification_queue`, which has none of
+those columns and requires `user_id` and `user_email`, so every insert is
+rejected — and the rejection is swallowed by `.then(undefined, () => {})`. It
+runs monthly, walks every CA org's tasks and reports a count it did not send.
+Giving a dead job the right firing time would be theatre, and deciding what it
+*should* send is a product call. The file now carries a warning at the top.
 
 Still INR-only by design: the ₹499 Professional Setup & Onboarding fee. It is
 a separate concierge product with no overseas price, and an international card

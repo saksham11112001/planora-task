@@ -1,6 +1,7 @@
 import { inngest }         from '../client'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { sendTrialExpiringSoonEmail, sendTrialExpiredEmail } from '@/lib/email/send'
+import { localCronTriggers, orgScopeAtLocalTime } from '../orgClock'
 
 const OWNER_SELECT = 'org_id, user_id, users!org_members_user_id_fkey(email, name)'
 
@@ -50,32 +51,53 @@ async function fetchOrgOwner(admin: ReturnType<typeof createAdminClient>, orgId:
 }
 
 /**
- * Runs daily at 9 AM IST.
+ * Runs daily at 9 AM in each org's own timezone.
  * 1. Sends a 3-day warning email to owners of orgs expiring in ~3 days.
  * 2. Downgrades orgs whose trial has expired and emails the owner.
+ *
+ * The downgrade is scoped to the firing along with the email, not run on every
+ * firing. It could safely run six times a day — it only ever moves a 'trialing'
+ * org to 'expired' — but step 2 emails the owner as it downgrades, and an org
+ * downgraded at someone else's 9 AM is no longer 'trialing' when its own
+ * firing arrives, so that owner would never be told. Latency is unchanged
+ * from before: a trial still ends at the next 9 AM after it lapses.
  */
 export const trialExpiry = inngest.createFunction(
   { id: 'trial-expiry', name: 'Trial Expiry — daily check' },
-  { cron: 'TZ=Asia/Kolkata 0 9 * * *' },
+  localCronTriggers(9, 0),
   async () => {
     const admin = createAdminClient()
     const now   = new Date()
+
+    // Whose 9 AM is it? One trigger per timezone, so most runs do nothing.
+    const scope = await orgScopeAtLocalTime(admin, 9, 0)
+    if (!scope) return { warned: 0, expired: 0, skipped: 'no country at 09:00 local' }
+    if (scope.onlyOrgIds?.length === 0) {
+      return { warned: 0, expired: 0, skipped: `no orgs in ${scope.countries.join(',')}` }
+    }
 
     // ── 1. Trial-expiring-soon warning (fires once when exactly 3–4 days remain) ──
     const warnStart = new Date(now.getTime() + 3 * 24 * 60 * 60 * 1000).toISOString()
     const warnEnd   = new Date(now.getTime() + 4 * 24 * 60 * 60 * 1000).toISOString()
 
-    const { data: expiringSoon } = await admin
+    // Restricted only when the firing is NOT the default country, so India's
+    // query is left exactly as it was; orgs elsewhere are dropped by the
+    // predicate below.
+    let soonQ = admin
       .from('organisations')
       .select('id, name, trial_ends_at')
       .eq('status', 'trialing')
+    if (scope.onlyOrgIds) soonQ = soonQ.in('id', scope.onlyOrgIds)
+
+    const { data: expiringSoonAll } = await soonQ
       .gte('trial_ends_at', warnStart)
       .lt('trial_ends_at', warnEnd)
+    const expiringSoon = (expiringSoonAll ?? []).filter(o => scope.includes(o.id as string))
 
-    const msmeSoon = await orgsWithPaidMsmePack(admin, (expiringSoon ?? []).map(o => o.id))
+    const msmeSoon = await orgsWithPaidMsmePack(admin, expiringSoon.map(o => o.id))
 
     let warned = 0
-    for (const org of expiringSoon ?? []) {
+    for (const org of expiringSoon) {
       if (msmeSoon.has(org.id)) {
         console.log(`[trial-expiry] skipped warning for MSME-pack org ${org.id}`)
         continue
@@ -98,13 +120,16 @@ export const trialExpiry = inngest.createFunction(
 
     // ── 2. Expire trials and notify owners (existing downgrade logic preserved) ──
     const nowIso = now.toISOString()
-    const { data: expired } = await admin
+    let expiredQ = admin
       .from('organisations')
       .select('id, name')
       .eq('status', 'trialing')
-      .lt('trial_ends_at', nowIso)
+    if (scope.onlyOrgIds) expiredQ = expiredQ.in('id', scope.onlyOrgIds)
 
-    if (!expired?.length) {
+    const { data: expiredAll } = await expiredQ.lt('trial_ends_at', nowIso)
+    const expired = (expiredAll ?? []).filter(o => scope.includes(o.id as string))
+
+    if (!expired.length) {
       console.log(`[trial-expiry] warned=${warned} expired=0`)
       return { warned, expired: 0 }
     }

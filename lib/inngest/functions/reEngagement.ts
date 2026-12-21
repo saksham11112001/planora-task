@@ -2,22 +2,33 @@ import { inngest }          from '../client'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { sendReEngagementEmail } from '@/lib/email/send'
 import { acquireEmailSlot }  from '@/lib/email/gate'
-import { todayStr }          from '@/lib/utils/format'
+import { localCronTriggers, orgScopeAtLocalTime } from '../orgClock'
 
 /**
- * Runs daily at 10 AM IST.
+ * Runs daily at 11:30 AM in each org's own timezone.
  * Finds users who have not logged in for exactly 7 days (±12 h window)
  * and have at least one active org membership. Sends a re-engagement email
  * including their overdue task and pending approval counts.
  */
 export const reEngagement = inngest.createFunction(
   { id: 're-engagement', name: 'Re-engagement — 7-day inactive users', concurrency: { limit: 1 } },
-  // 11:30 IST — moved off 10:00, where it ran alongside the MSME reminder pass.
-  { cron: 'TZ=Asia/Kolkata 30 11 * * *' },
+  // 11:30 local — moved off 10:00, where it ran alongside the MSME reminder
+  // pass. The stagger holds in every zone, since every job shifted together.
+  localCronTriggers(11, 30),
   async () => {
     const admin  = createAdminClient()
     const now    = new Date()
-    const today  = todayStr()
+
+    // Whose 11:30 is it? One trigger per timezone, so most runs do nothing.
+    //
+    // This job is keyed on USERS, not orgs — it finds people who have not
+    // opened the product for a week. A user has no timezone of their own, so
+    // the org they belong to decides which firing is theirs; that membership
+    // is resolved inside the loop below and the check happens there.
+    const scope = await orgScopeAtLocalTime(admin, 11, 30)
+    if (!scope) return { sent: 0, skipped: 'no country at 11:30 local' }
+    if (scope.onlyOrgIds?.length === 0) return { sent: 0, skipped: `no orgs in ${scope.countries.join(',')}` }
+
 
     // 7-day inactivity window: last seen between 7 and 8 days ago
     const from8d = new Date(now.getTime() - 8 * 86400000).toISOString()
@@ -56,11 +67,20 @@ export const reEngagement = inngest.createFunction(
       const orgId   = mb.org_id
       const orgName = (mb.organisations as any)?.name ?? 'your workspace'
 
+      // Not this firing's org — this user gets their own 11:30.
+      if (!scope.includes(orgId as string)) continue
+
+      // "Overdue" on the org's own calendar. This was todayStr(), which reads
+      // the HOST clock — UTC on serverless, not IST — and only matched India's
+      // date because 11:30 IST is 06:00 UTC, the same calendar day. An org with
+      // no locale row still resolves to India inside todayFor().
+      const orgToday = scope.todayFor(orgId as string)
+
       // Count overdue tasks assigned to user
       const { count: overdueCount } = await admin.from('tasks')
         .select('*', { count: 'exact', head: true })
         .eq('org_id', orgId).eq('assignee_id', u.id)
-        .in('status', ['todo', 'pending_senior', 'pending_client', 'in_progress']).lt('due_date', today)
+        .in('status', ['todo', 'pending_senior', 'pending_client', 'in_progress']).lt('due_date', orgToday)
 
       // Count tasks pending their approval
       const { count: pendingCount } = await admin.from('tasks')
