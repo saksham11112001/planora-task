@@ -407,11 +407,14 @@ export function InboxView({ tasks, members, clients, currentUserId, userRole, ca
           <div style={{ flex:1, overflowX:'auto', overflowY:'hidden', padding:'14px 20px', background:'var(--surface-subtle)', display:'flex', gap:12, alignItems:'flex-start' }}>
             {INBOX_BOARD_COLS.map(col => {
               const t2 = todayStr()
+              // A waiting column owns its tasks however late, same as the My Tasks
+              // board: a task parked on a senior or a client that happened to be
+              // overdue stayed in Overdue and only picked up a chip.
               let colTasks = col.status==='overdue'
-                ? localTasks.filter(t => !!t.due_date && t.due_date<t2 && !['completed','in_review','cancelled'].includes(t.status))
+                ? localTasks.filter(t => !!t.due_date && t.due_date<t2 && !['completed','in_review','cancelled','pending_senior','pending_client'].includes(t.status))
                 : col.status==='in_review' ? localTasks.filter(t => t.approval_status==='pending'||t.status==='in_review')
                 : (col.status==='todo' || col.status==='pending_senior' || col.status==='pending_client')
-                  ? localTasks.filter(t => t.status===col.status && t.approval_status!=='pending' && !(!!t.due_date && t.due_date<t2))
+                  ? localTasks.filter(t => t.status===col.status && t.approval_status!=='pending' && (col.status!=='todo' || !(!!t.due_date && t.due_date<t2)))
                 : localTasks.filter(t => t.status===col.status && t.approval_status!=='pending')
               if (clientFilter.length > 0)   colTasks = colTasks.filter(t => clientFilter.includes((t as any).client?.id))
               if (filterPriority.length > 0) colTasks = colTasks.filter(t => filterPriority.includes(t.priority))

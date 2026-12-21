@@ -85,8 +85,11 @@ export function OrgForm({ org }: { org: { name: string; industry?: string; team_
           ))}
         </select>
         <p className="text-xs text-gray-400 mt-1.5">
-          Sets your workspace currency ({getCountry(country).currencySymbol}), timezone ({getCountry(country).timezone}) and plan pricing.
-          {getCountry(country).complianceCatalogue === 'icai' && ' Includes the ICAI statutory compliance catalogue.'}
+          Sets your workspace currency ({getCountry(country).currencySymbol}) and listed plan pricing.
+          {getCountry(country).complianceCatalogue === 'icai'
+            ? ' Includes the ICAI statutory compliance catalogue.'
+            : ' The ICAI statutory compliance catalogue does not apply outside India and stays hidden.'}
+          {' '}Scheduled reminders and digests still run on India time for every workspace.
         </p>
       </div>
 

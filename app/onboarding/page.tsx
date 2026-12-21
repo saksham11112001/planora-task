@@ -128,7 +128,10 @@ export default function OnboardingPage() {
     // Phone is required for org creators (identity anchor for anti-abuse)
     if (!inviteData) {
       if (!form.phone.trim()) { setError('Phone number is required to create an organisation'); return }
-      if (!/^\+?[\d\s\-().]{7,15}$/.test(form.phone.trim())) { setError('Please enter a valid phone number with country code (e.g. +91 98765 43210)'); return }
+      // 7–20, not 7–15: the old ceiling was E.164's digit maximum applied to
+      // characters, so a grouped international number spent its budget on
+      // spaces and brackets. Must stay in step with app/api/onboarding/route.ts.
+      if (!/^\+?[\d\s\-().]{7,20}$/.test(form.phone.trim())) { setError('Please enter a valid phone number with country code (e.g. +91 98765 43210 or +61 412 345 678)'); return }
     }
     setError('')
 

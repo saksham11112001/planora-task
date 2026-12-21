@@ -785,18 +785,26 @@ export function BillingView({ orgName, currentPlan, status, subscriptionId, tria
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
             <div>
               <h2 style={{ margin: 0, fontSize: 17, fontWeight: 700, color: 'var(--text-primary)' }}>Billing details</h2>
-              <p style={{ margin: '4px 0 0', fontSize: 12, color: 'var(--text-muted)' }}>Required to generate your GST tax invoice</p>
+              <p style={{ margin: '4px 0 0', fontSize: 12, color: 'var(--text-muted)' }}>
+                {countryProfile.code === 'IN'
+                  ? 'Required to generate your GST tax invoice'
+                  : 'Required to generate your tax invoice'}</p>
             </div>
             <button onClick={() => { setShowGstModal(false); setPendingPlan(null) }} style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: 20 }}>×</button>
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <GstField label="Legal / company name *" hint="As registered with GST / ROC">
+            <GstField label="Legal / company name *"
+              hint={countryProfile.code === 'IN' ? 'As registered with GST / ROC' : 'As registered with your company registry'}>
               <input value={gst.legal_name} onChange={e => setGst(g => ({ ...g, legal_name: e.target.value }))} placeholder={orgName} style={gstInput} />
             </GstField>
-            <GstField label="GSTIN" hint="15-character GST Identification Number (optional but recommended)">
-              <input value={gst.gstin} onChange={e => setGst(g => ({ ...g, gstin: e.target.value.toUpperCase() }))} placeholder="e.g. 27AABCU9603R1ZX" maxLength={15} style={gstInput} />
-            </GstField>
+            {countryProfile.code === 'IN'
+              ? <GstField label="GSTIN" hint="15-character GST Identification Number (optional but recommended)">
+                  <input value={gst.gstin} onChange={e => setGst(g => ({ ...g, gstin: e.target.value.toUpperCase() }))} placeholder="e.g. 27AABCU9603R1ZX" maxLength={15} style={gstInput} />
+                </GstField>
+              : <GstField label="Tax / business number" hint="ABN, VAT, EIN or local equivalent (optional)">
+                  <input value={gst.gstin} onChange={e => setGst(g => ({ ...g, gstin: e.target.value.toUpperCase() }))} placeholder="e.g. 51 824 753 556" maxLength={20} style={gstInput} />
+                </GstField>}
             <GstField label="Address line 1">
               <input value={gst.address_line1} onChange={e => setGst(g => ({ ...g, address_line1: e.target.value }))} placeholder="Building / street / locality" style={gstInput} />
             </GstField>

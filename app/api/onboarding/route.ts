@@ -4,6 +4,7 @@ import { dbError } from '@/lib/api-error'
 import { generateCode, normaliseCode } from '@/lib/utils/codeGen'
 import { attributeSignup } from '@/lib/partner/attribution'
 import { notifySuperAdminsOfOnboarding } from '@/lib/email/signupAlert'
+import { countryCodeFromName, getCountry, isValidCountry, DEFAULT_COUNTRY } from '@/lib/locale/countries'
 
 export async function POST(request: NextRequest) {
   try {
@@ -33,10 +34,27 @@ export async function POST(request: NextRequest) {
     if (!cleanPhone) {
       return NextResponse.json({ error: 'Phone number is required to create an organisation' }, { status: 400 })
     }
-    // Basic E.164-style check: optional +, then 7–15 digits (spaces/dashes allowed)
-    if (!/^\+?[\d\s\-().]{7,15}$/.test(cleanPhone)) {
+    // Basic E.164-style check: optional +, then 7–20 characters.
+    // 15 was the E.164 digit maximum used as a character maximum, so any
+    // grouped international number spent its budget on spaces and brackets:
+    // '+61 412 345 678' was exactly 15 and only just fit, and
+    // '+61 (0)2 1234 5678' was rejected outright.
+    if (!/^\+?[\d\s\-().]{7,20}$/.test(cleanPhone)) {
       return NextResponse.json({ error: 'Please provide a valid phone number with country code' }, { status: 400 })
     }
+
+    // ── Which country is this org in? ───────────────────────────────────────
+    // The wizard has collected this since launch and filed it under
+    // marketing_data as a display string, which nothing reads. Resolve it to
+    // an ISO code here so it can be stored on the org below, and so the
+    // decisions that depend on it stop guessing.
+    const ipCountryHeader =
+      request.headers.get('x-vercel-ip-country') ??
+      request.headers.get('cf-ipcountry') ?? ''
+    const orgCountry =
+      countryCodeFromName(country) ??
+      (isValidCountry(ipCountryHeader) ? ipCountryHeader.toUpperCase() : null) ??
+      DEFAULT_COUNTRY
 
     const admin = createSupabaseClient(
       process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -73,7 +91,14 @@ export async function POST(request: NextRequest) {
       name:              resolvedName,
       avatar_url:        user.user_metadata?.avatar_url ?? null,
       phone_number:      phone?.trim() || null,
-      whatsapp_opted_in: !!(phone?.trim()),
+      // Consent, not inference. Typing a phone number into a signup form is
+      // not agreement to be messaged on WhatsApp. Outside India it is also an
+      // unsolicited commercial message under laws such as Australia's Spam
+      // Act 2003, and the MSG91 templates are registered for Indian traffic
+      // and would not deliver anyway. India keeps the existing behaviour so
+      // the current funnel is untouched; everywhere else starts opted out and
+      // can opt in from Settings → Profile.
+      whatsapp_opted_in: orgCountry === 'IN' && !!(phone?.trim()),
     }, { onConflict: 'id' })
 
     // Generate unique slug
@@ -162,6 +187,20 @@ export async function POST(request: NextRequest) {
       },
     }).select('id').single()
     if (orgErr) return NextResponse.json(dbError(orgErr, 'onboarding'), { status: 500 })
+
+    // ── Store the org's country ─────────────────────────────────────────────
+    // Until now no org_settings row existed after signup, so the country came
+    // from an IP sniff at read time. A firm abroad saw its own currency until
+    // someone saved an unrelated setting — at which point org_settings gained
+    // a row, the column default '{"country": "IN"}' landed, and the whole
+    // workspace switched to rupees with no warning. Which currency you saw
+    // depended on which settings page you happened to open first. Writing the
+    // row here is what stops that.
+    const { error: localeErr } = await admin.from('org_settings')
+      .upsert({ org_id: org.id, locale: { country: orgCountry } }, { onConflict: 'org_id' })
+    // Not fatal: a wrong currency is two clicks to fix in Settings →
+    // Organisation, a failed signup leaves them with no product at all.
+    if (localeErr) console.error('[onboarding] could not store org country', localeErr.message)
 
     // ── Apply referral code — full anti-abuse validation ──────────────────────
     if (rawReferralCode) {
@@ -323,7 +362,13 @@ export async function POST(request: NextRequest) {
       hint !== 'msme' &&
       (ACCOUNTING_ROLES.includes(role_title ?? '') || industry === 'Accounting & Finance')
 
-    if (isAccountingSignup && isFirstOrg) {
+    // And only where a statutory catalogue actually exists. The sole one
+    // shipped is ICAI's, so switching this on for an Australian or US
+    // practice hands them GSTR-3B, TDS 26Q and ITR on day one — see
+    // complianceCatalogue in lib/locale/countries.ts.
+    const hasStatutoryCatalogue = getCountry(orgCountry).complianceCatalogue === 'icai'
+
+    if (isAccountingSignup && isFirstOrg && hasStatutoryCatalogue) {
       // upsert, not insert: the same shape app/api/coupon/route.ts already uses,
       // so a coupon applied later cannot collide with this row.
       const { error: featErr } = await admin.from('org_feature_settings')

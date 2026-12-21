@@ -92,6 +92,39 @@ export function isValidCountry(code: unknown): code is string {
   return typeof code === 'string' && code.toUpperCase() in COUNTRIES
 }
 
+/**
+ * The display names the signup wizard offers, mapped to ISO codes.
+ *
+ * app/onboarding/page.tsx collects a name ('Australia'), not a code, and
+ * filed it under organisations.marketing_data where nothing ever read it.
+ * The locale layer needs the code. The map lives here, beside the profiles,
+ * because the form's option list and this map have to agree and splitting
+ * them across files is how they stop agreeing.
+ *
+ * A name with no profile ('South Africa', 'Other') returns null so the
+ * caller falls back deliberately rather than silently landing on India.
+ */
+const NAME_TO_CODE: Record<string, string> = {
+  'india':                'IN',
+  'united states':        'US',
+  'usa':                  'US',
+  'united kingdom':       'GB',
+  'uk':                   'GB',
+  'canada':               'CA',
+  'australia':            'AU',
+  'singapore':            'SG',
+  'uae':                  'AE',
+  'united arab emirates': 'AE',
+}
+
+export function countryCodeFromName(name: string | null | undefined): string | null {
+  if (typeof name !== 'string') return null
+  const key = name.trim().toLowerCase()
+  if (!key) return null
+  if (key.toUpperCase() in COUNTRIES) return key.toUpperCase()   // already a code
+  return NAME_TO_CODE[key] ?? null
+}
+
 /** "Today" (YYYY-MM-DD) in the given country's timezone — server-safe. */
 export function todayInCountry(code: string | null | undefined): string {
   const tz = getCountry(code).timezone
