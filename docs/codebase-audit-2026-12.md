@@ -351,7 +351,7 @@ organisation**, so their arrays grow with total platform size, not per-tenant si
 - `lib/inngest/functions/dailyReminders.ts` — 4 × `.in('user_id', userIds)`
 - `lib/inngest/functions/msmeReminders.ts` — 4 × `.in('org_id', orgIds)`
 - `lib/inngest/functions/clientDocReminders.ts` — 4 ×
-- `lib/inngest/functions/trialExpiry.ts`, `monthlyDocReminders.ts`, `lib/partner/commission.ts`
+- `lib/inngest/functions/trialExpiry.ts`, `lib/partner/commission.ts`
 
 At current scale these are under the cap and work. They will begin **silently dropping
 recipients** — no error, just fewer emails — as the platform grows past ~1000 users. The

@@ -12,7 +12,6 @@ import { trialExpiry }         from '@/lib/inngest/functions/trialExpiry'
 import { digestMorning, digestEvening } from '@/lib/inngest/functions/digestNotifications'
 import { clientDocReminders }           from '@/lib/inngest/functions/clientDocReminders'
 import { onUserWelcome }               from '@/lib/inngest/functions/onUserWelcome'
-import { monthlyDocReminders }         from '@/lib/inngest/functions/monthlyDocReminders'
 import { reEngagement }                from '@/lib/inngest/functions/reEngagement'
 import { onboardingNudge }             from '@/lib/inngest/functions/onboardingNudge'
 import { upgradePush }                 from '@/lib/inngest/functions/upgradePush'
@@ -40,7 +39,6 @@ export const { GET, POST, PUT } = serve({
     digestMorning,
     digestEvening,
     clientDocReminders,
-    monthlyDocReminders,
     reEngagement,
     onboardingNudge,
     upgradePush,

@@ -56,14 +56,20 @@ And two on the money path:
   financial record was whatever their page claimed. `readPaidAmount()` now
   takes it from the Razorpay order.
 
-One job found broken while converting the others, and left broken on purpose:
-**`monthlyDocReminders` has never sent a reminder.** It inserts `type`,
+One job found broken while converting the others, and since deleted:
+**`monthlyDocReminders` had never sent a reminder.** It inserted `type`,
 `payload` and `scheduled_for` into `notification_queue`, which has none of
-those columns and requires `user_id` and `user_email`, so every insert is
-rejected — and the rejection is swallowed by `.then(undefined, () => {})`. It
-runs monthly, walks every CA org's tasks and reports a count it did not send.
-Giving a dead job the right firing time would be theatre, and deciding what it
-*should* send is a product call. The file now carries a warning at the top.
+those columns and requires `user_id` and `user_email`, so every insert was
+rejected — and the rejection was swallowed by `.then(undefined, () => {})`. It
+ran monthly, walked every CA org's tasks and reported a count it had not sent.
+
+It was also redundant. `clientDocReminders` already chases clients for missing
+CA-compliance documents **daily**, on a graduated schedule (7 days before the
+collection deadline, then 2, then the day itself, then the day after), per
+document type from the master task's `attachment_headers`, emailing both the
+client and the CA assignee and batching each recipient down to one message. The
+monthly job was an ungraduated subset of that, so it was removed rather than
+repaired — there was no behaviour to preserve, because it had none.
 
 Still INR-only by design: the ₹499 Professional Setup & Onboarding fee. It is
 a separate concierge product with no overseas price, and an international card
