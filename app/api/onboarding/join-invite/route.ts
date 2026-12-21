@@ -2,6 +2,7 @@ import { NextResponse }  from 'next/server'
 import type { NextRequest } from 'next/server'
 import { inngest }          from '@/lib/inngest/client'
 import { dbError } from '@/lib/api-error'
+import { getCountry } from '@/lib/locale/countries'
 
 export async function POST(request: NextRequest) {
   try {
@@ -25,6 +26,12 @@ export async function POST(request: NextRequest) {
     const { data: org } = await admin.from('organisations').select('id, name').eq('id', org_id).single()
     if (!org) return NextResponse.json({ error: 'Organisation not found or invite expired' }, { status: 404 })
 
+    // The org's country decides the WhatsApp default below — see the comment
+    // on whatsapp_opted_in in app/api/onboarding/route.ts.
+    const { data: orgLocale } = await admin.from('org_settings')
+      .select('locale').eq('org_id', org_id).maybeSingle()
+    const orgCountry = getCountry((orgLocale as any)?.locale?.country).code
+
     // Ensure user profile exists — prefer explicitly supplied name over OAuth metadata
     const resolvedName =
       (name as string | undefined)?.trim() ||
@@ -38,7 +45,7 @@ export async function POST(request: NextRequest) {
       name:              resolvedName,
       avatar_url:        user.user_metadata?.avatar_url ?? null,
       phone_number:      (phone as string | undefined)?.trim() || null,
-      whatsapp_opted_in: !!((phone as string | undefined)?.trim()),
+      whatsapp_opted_in: orgCountry === 'IN' && !!((phone as string | undefined)?.trim()),
     }, { onConflict: 'id' })
 
     // Check if already a member

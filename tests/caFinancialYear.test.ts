@@ -47,9 +47,21 @@ test('halves that do not follow on are rejected', () => {
 })
 
 test('malformed labels are rejected', () => {
-  for (const v of ['2026', 'FY26-27', '26-27', '', null, undefined, 202627]) {
+  for (const v of ['FY26-27', '26-27', '', null, undefined, 202627, '2026-2027', '20266']) {
     assert.ok(!isValidFinancialYear(v), `accepted ${String(v)}`)
   }
+})
+
+test('a bare calendar year is valid now, and was not before', () => {
+  // Deliberate change. A country whose financial year starts on 1 January —
+  // the US, Canada, Singapore, the UAE — has a financial year that IS a
+  // calendar year, and labelling 2026 as '2026-27' would be a plain lie.
+  // India is untouched: it still produces and accepts '2026-27'.
+  assert.ok(isValidFinancialYear('2026'))
+  assert.ok(isValidFinancialYear(' 2026 '))
+  assert.equal(nextFinancialYear('2026'), '2027', 'the shape has to survive stepping')
+  assert.equal(previousFinancialYear('2026'), '2025')
+  assert.equal(nextFinancialYear('2026-27'), '2027-28', 'and India must keep its own')
 })
 
 /* ── stepping ───────────────────────────────────────────────────────────── */
@@ -174,5 +186,91 @@ describe('rebaseDatesToFy', () => {
     const once  = rebaseDatesToFy({ oct: '2025-10-31', jan: '2026-01-31' }, '2026-27')
     const twice = rebaseDatesToFy(once, '2026-27')
     assert.deepEqual(twice, once)
+  })
+})
+
+/* ── other countries' financial years ────────────────────────────── */
+
+describe('fiscalYearStart is actually read now', () => {
+  test('omitting the country is India, byte for byte', () => {
+    // The whole safety case for this change. Every existing caller passes no
+    // country, so every existing caller must get exactly what it got before.
+    for (const d of ['2026-04-01', '2026-12-31', '2027-01-15', '2027-03-31', '2027-04-01']) {
+      assert.equal(financialYearOf(d), financialYearOf(d, 'IN'), d)
+      assert.equal(financialYearOf(d), financialYearOf(d, null), d)
+      assert.equal(financialYearOf(d), financialYearOf(d, undefined), d)
+    }
+    assert.equal(financialYearOf('2026-04-01', 'IN'), '2026-27')
+    assert.equal(financialYearOf('2027-03-31', 'IN'), '2026-27')
+  })
+
+  test('Australia turns over on 1 July, not 1 April', () => {
+    // The bug this fixes: on 1 April 2027 the hardcoded pivot flipped every
+    // country's financial year, including the ones that do not turn over then.
+    assert.equal(financialYearOf('2027-04-01', 'AU'), '2026-27')
+    assert.equal(financialYearOf('2027-04-01', 'IN'), '2027-28')
+    assert.equal(financialYearOf('2027-06-30', 'AU'), '2026-27')
+    assert.equal(financialYearOf('2027-07-01', 'AU'), '2027-28')
+    assert.equal(financialYearOf('2026-07-01', 'AU'), '2026-27')
+    assert.equal(financialYearOf('2026-06-30', 'AU'), '2025-26')
+  })
+
+  test('the UK matches India — both run April to March', () => {
+    assert.equal(financialYearOf('2027-03-31', 'GB'), '2026-27')
+    assert.equal(financialYearOf('2027-04-01', 'GB'), '2027-28')
+  })
+
+  test('a January start is a calendar year and is labelled as one', () => {
+    // '2026-27' for a year that ends on 31 December 2026 would be a lie.
+    for (const c of ['US', 'CA', 'SG', 'AE']) {
+      assert.equal(financialYearOf('2026-01-01', c), '2026', c)
+      assert.equal(financialYearOf('2026-12-31', c), '2026', c)
+      assert.equal(financialYearOf('2027-01-01', c), '2027', c)
+    }
+  })
+
+  test('an unknown country falls back to India rather than breaking', () => {
+    assert.equal(financialYearOf('2027-03-31', 'ZZ'), '2026-27')
+    assert.equal(financialYearOf('2027-03-31', ''),   '2026-27')
+  })
+
+  test('the selector offers three years in the right shape', () => {
+    assert.deepEqual(financialYearOptions('2026-10-18', 'AU'), ['2025-26', '2026-27', '2027-28'])
+    assert.deepEqual(financialYearOptions('2026-10-18', 'US'), ['2025', '2026', '2027'])
+    // Unchanged for India, with and without the argument.
+    assert.deepEqual(financialYearOptions('2026-10-18'),       ['2025-26', '2026-27', '2027-28'])
+    assert.deepEqual(financialYearOptions('2026-10-18', 'IN'), ['2025-26', '2026-27', '2027-28'])
+  })
+
+  test('every option round-trips through validation, in both shapes', () => {
+    for (const c of ['IN', 'AU', 'GB', 'US', 'CA', 'SG', 'AE']) {
+      const opts = financialYearOptions('2026-10-18', c)
+      assert.equal(opts.length, 3, c)
+      for (const fy of opts) assert.ok(isValidFinancialYear(fy), `${c}: ${fy}`)
+      assert.equal(nextFinancialYear(opts[0]), opts[1], c)
+      assert.equal(previousFinancialYear(opts[2]), opts[1], c)
+    }
+  })
+
+  test('rebasing pivots on the country\'s first month', () => {
+    // India: Apr–Dec take the first year, Jan–Mar the second.
+    assert.deepEqual(
+      rebaseDatesToFy({ may: '2020-05-15', feb: '2020-02-20' }, '2026-27'),
+      { may: '2026-05-15', feb: '2027-02-20' })
+    // Australia: Jul–Dec take the first year, Jan–JUN the second — so a May
+    // date lands a year later than it would on the Indian pivot.
+    assert.deepEqual(
+      rebaseDatesToFy({ may: '2020-05-15', feb: '2020-02-20' }, '2026-27', 'AU'),
+      { may: '2027-05-15', feb: '2027-02-20' })
+    // Omitting the country must stay India's answer.
+    assert.deepEqual(
+      rebaseDatesToFy({ may: '2020-05-15' }, '2026-27'),
+      rebaseDatesToFy({ may: '2020-05-15' }, '2026-27', 'IN'))
+  })
+
+  test('rebasing onto a calendar year puts every month in that year', () => {
+    assert.deepEqual(
+      rebaseDatesToFy({ jan: '2020-01-31', dec: '2020-12-31' }, '2026', 'US'),
+      { jan: '2026-01-31', dec: '2026-12-31' })
   })
 })

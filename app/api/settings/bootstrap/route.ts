@@ -59,7 +59,13 @@ export async function GET(request: NextRequest) {
     for (const row of featureRows ?? []) features[row.feature_key] = row.is_enabled
 
     const storedCountry = (s as any)?.locale?.country
-    const country = getCountry(storedCountry ?? detectCountryFromIp(request)).code
+    // IP detection belongs to anonymous visitors on the marketing pages, not
+    // to an org that already exists. Country drives currency, pricing and
+    // which modules appear, so sniffing it per request meant an Indian firm's
+    // owner on a VPN or a trip abroad got a different currency and lost the
+    // compliance module for the session. An org with nothing stored predates
+    // the setting, and every org that predates it is Indian.
+    const country = getCountry(storedCountry ?? DEFAULT_COUNTRY).code
 
     return NextResponse.json({
       data: {

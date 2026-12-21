@@ -33,8 +33,10 @@ export async function GET(request: NextRequest) {
       .select('locale').eq('org_id', mb.org_id).maybeSingle()
 
     const storedCountry = (data as any)?.locale?.country
-    // Use stored preference; fall back to IP-detected country for new orgs
-    const country = storedCountry ?? detectCountryFromIp(request)
+    // Same rule as /api/settings/bootstrap: IP detection is for anonymous
+    // visitors only. An org keeps its stored country, and an org with none
+    // stored predates the setting, which means India.
+    const country = storedCountry ?? DEFAULT_COUNTRY
     const profile = getCountry(country)
     return NextResponse.json({ data: { country: profile.code } })
   } catch {

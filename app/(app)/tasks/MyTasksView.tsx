@@ -8,7 +8,7 @@ import { TaskDetailPanel }       from '@/components/tasks/TaskDetailPanel'
 import { InlineOneTimeTask }     from '@/components/tasks/InlineOneTimeTask'
 import { CompletionAttachModal }  from '@/components/tasks/CompletionAttachModal'
 import { fmtDate, isOverdue, todayStr } from '@/lib/utils/format'
-import { PRIORITY_CONFIG, STATUS_CONFIG } from '@/types'
+import { PRIORITY_CONFIG, STATUS_CONFIG, WAITING_TASK_STATUSES } from '@/types'
 import type { Task, TaskStatus } from '@/types'
 import { toast, useFilterStore, confirmAction} from '@/store/appStore'
 import { saveTask, removeTask, saveManyTasks } from '@/lib/tasks/mutate'
@@ -49,8 +49,11 @@ const LIST_SECS = [
 ]
 /* Column order follows the life of a task. The two waiting columns sit after
    'To do' because that is where work goes when it stalls on someone else.
-   An OVERDUE waiting task lands in the Overdue column, not here — same rule
-   that already applies to 'To do', see the column filter below. */
+   A waiting column OWNS its tasks, overdue or not. A task parked on a senior
+   or on a client is not actionable, so filing it under Overdue hid the very
+   thing the column exists to show — it only picked up a chip and stayed put.
+   'To do' keeps the old rule: an overdue to-do still moves to Overdue,
+   because that one IS actionable. See the column filter below. */
 const BOARD_COLS = [
   { status:'overdue',        label:'Overdue',             color:'#dc2626' },
   { status:'todo',           label:'To do',               color:'var(--text-muted)' },
@@ -107,15 +110,21 @@ function smartSort(a: Task, b: Task): number {
 }
 
 function groupByDue(tasks: Task[], today: string) {
-  const todayGroup: Task[] = [], weekGroup: Task[] = [], laterGroup: Task[] = []
+  const lateGroup: Task[] = [], todayGroup: Task[] = [], weekGroup: Task[] = [], laterGroup: Task[] = []
   const weekEnd = new Date(today); weekEnd.setDate(weekEnd.getDate() + 7)
   for (const t of tasks) {
     if (!t.due_date)                         { laterGroup.push(t); continue }
     if (t.due_date === today)                { todayGroup.push(t); continue }
+    // Any past date is also <= weekEnd, so overdue cards used to be filed
+    // under 'Due this week'. That was invisible while every overdue task was
+    // lifted into the Overdue column; the waiting columns now keep their own,
+    // and 'Pending approval' always could, so give them an honest heading.
+    if (t.due_date < today)                  { lateGroup.push(t);  continue }
     if (new Date(t.due_date) <= weekEnd)     { weekGroup.push(t);  continue }
     laterGroup.push(t)
   }
   return [
+    { key:'late',  label:'Overdue',            color:'#dc2626',               tasks: lateGroup.sort(smartSort)  },
     { key:'today', label:'Due today',          color:'#0d9488',               tasks: todayGroup.sort(smartSort) },
     { key:'week',  label:'Due this week',       color:'var(--text-secondary)', tasks: weekGroup.sort(smartSort)  },
     { key:'later', label:'Later / No due date', color:'var(--text-muted)',     tasks: laterGroup.sort(smartSort) },
@@ -570,6 +579,11 @@ export function MyTasksView({
 
   async function handleDrop(targetStatus: string) {
     if (!dragTaskId) return
+    // 'overdue' is a derived column, not a status. Dropping on it PATCHed
+    // status:'overdue', which the API rejects — an error toast and a card that
+    // snapped back. Now that waiting tasks leave Overdue, dragging one back is
+    // a natural thing to try, so make it a no-op rather than a failure.
+    if (targetStatus === 'overdue') { setDragTaskId(null); setDragOverCol(null); return }
     const task = tasks.find(t => t.id === dragTaskId)
     if (!task || task.status === targetStatus) { setDragTaskId(null); setDragOverCol(null); return }
     
@@ -2172,13 +2186,17 @@ export function MyTasksView({
           let colTasks = col.status === 'overdue'
             ? displayTasks.filter(t => !!t.due_date && t.due_date < today2
                 && !['completed','cancelled','in_review'].includes(t.status)
+                && !WAITING_TASK_STATUSES.includes(t.status as TaskStatus)
                 && t.approval_status !== 'pending')
             : col.status === 'in_review'
             ? [...displayTasks.filter(t => t.status === 'in_review' || t.approval_status === 'pending'), ...extraPendingForBoard]
             : displayTasks.filter(t =>
                 t.status === col.status
                 && t.approval_status !== 'pending'
-                && !(!!t.due_date && t.due_date < today2 && t.status !== 'completed'))
+                // Overdue work is lifted into the Overdue column — except in a
+                // waiting column, which holds its own tasks however late.
+                && (WAITING_TASK_STATUSES.includes(t.status as TaskStatus)
+                    || !(!!t.due_date && t.due_date < today2 && t.status !== 'completed')))
 
           // Apply global filters
           if (filterClient.length > 0)   colTasks = colTasks.filter(t => filterClient.includes((t as any).client?.id ?? ''))

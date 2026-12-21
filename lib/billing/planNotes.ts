@@ -39,6 +39,23 @@ export function isValidPlanTier(value: unknown): value is PlanTier {
 export interface PlanNotes {
   orgId:    string
   planTier: PlanTier
+  /**
+   * 'monthly' | 'annual' when the Razorpay object recorded it, else null.
+   *
+   * verify sizes the access window off this — 365 days for annual, 30 for
+   * monthly — and it used to take the cycle from the request body, which is
+   * the same hole the plan tier had: buy one month, post back 'annual', get
+   * a year. Null means an object created before this was stamped; the caller
+   * falls back to the client's claim for those and logs it.
+   */
+  billingCycle: 'monthly' | 'annual' | null
+}
+
+export interface PaidAmount {
+  /** Amount in the currency's minor unit, as Razorpay recorded it. */
+  amountMinor: number
+  /** ISO 4217, as Razorpay recorded it. */
+  currency:    string
 }
 
 /**
@@ -69,7 +86,31 @@ export function readPlanNotes(entity: unknown): PlanNotes | null {
 
   if (!isValidPlanTier(rawPlanTier)) return null
 
-  return { orgId, planTier: rawPlanTier }
+  const rawCycle = (notes as { billing_cycle?: unknown }).billing_cycle
+  const billingCycle =
+    rawCycle === 'annual' || rawCycle === 'monthly' ? rawCycle : null
+
+  return { orgId, planTier: rawPlanTier, billingCycle }
+}
+
+/**
+ * The amount and currency a Razorpay ORDER actually carried.
+ *
+ * The invoice used to be built from an `amount_paise` the browser posted
+ * back, so the customer's copy of a financial record was whatever their page
+ * claimed. Orders echo the real figures; subscriptions carry no amount at
+ * all, so this returns null for those and the caller falls back.
+ */
+export function readPaidAmount(entity: unknown): PaidAmount | null {
+  if (!entity || typeof entity !== 'object') return null
+
+  const amount   = (entity as { amount?: unknown }).amount
+  const currency = (entity as { currency?: unknown }).currency
+
+  if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0) return null
+  if (typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency)) return null
+
+  return { amountMinor: Math.round(amount), currency }
 }
 
 /**

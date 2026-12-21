@@ -47,6 +47,9 @@ export const weeklyUsageReport = inngest.createFunction(
   { id: 'weekly-usage-report', name: 'Weekly usage report for super admins', concurrency: { limit: 1 } },
   // Monday 12:00 IST — moved off 09:00, which it shared with the trial-expiry
   // pass. An internal report is the one job here with no reason to be early.
+  //
+  // Stays on IST deliberately. This one goes to the super admins — us — not to
+  // customers, so there is no per-org clock to follow.
   { cron: 'TZ=Asia/Kolkata 0 12 * * 1' },
   async ({ step }) => {
     const to = superAdminEmails()

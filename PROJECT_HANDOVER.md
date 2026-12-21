@@ -304,23 +304,41 @@ Things that will cost you an hour if nobody tells you:
 Vercel, auto-deploys `main`. Preview deploys per PR. **Apply the migration before merging
 a PR that needs one** — Vercel will not wait for you.
 
-### Cron schedule (IST)
+### Cron schedule
 
-| Time | Job |
+**These times are LOCAL to each organisation**, not IST. Every customer-facing job
+declares one cron trigger per timezone group (`TZ=<zone> <min> <hour> …`) and then
+processes only the orgs whose local time it actually is — see
+`lib/inngest/orgClock.ts`. An Indian firm's 07:00 is the same instant it always
+was; a Sydney firm gets its own 07:00 instead of 12:30.
+
+So each row below fires six times a day in total, once per zone group, and five of
+those runs find nobody and return immediately.
+
+| Local time | Job |
 |---|---|
 | 07:00 | `recurringSpawn` — spawns recurring task instances |
 | 07:20 | `caComplianceSpawn` |
 | 07:40 | `clientDocReminders` |
 | 08:00 | `dailyReminders` |
 | 08:15 | `digestMorning` |
-| 09:00 | `trialExpiry` · 1st of month: `monthlyDocReminders` |
+| 09:00 | `trialExpiry` |
 | 09:30 | `onboardingNudge` |
-| 10:00 | `msmeReminders` |
 | 10:30 Tue | `engagementEmails` — marketing |
 | 11:00 | `upgradePush` · 11:30 `reEngagement` |
-| 12:00 Mon | `weeklyUsageReport` |
 | 18:00 | `digestEvening` |
-| 03:30 | `databaseBackup` · Sun 03:00 `dataRetention` |
+
+**Still on IST, one run each, deliberately:**
+
+| IST | Job | Why |
+|---|---|---|
+| 03:30 | `databaseBackup` | One database — one backup a night, not six |
+| Sun 03:00 | `dataRetention` | Same: one weekly sweep |
+| 10:00 | `msmeReminders` | India-only product, India-only deadlines |
+| Mon 12:00 | `weeklyUsageReport` | Goes to the super admins, not to customers |
+
+Each of those four says so in a comment at its cron line, so the next reader does
+not assume they were missed.
 
 ### Health & monitoring
 - `/api/health` → `200 {status:'ok'}` or `503 {status:'degraded'}`. Point an uptime

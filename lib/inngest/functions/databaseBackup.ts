@@ -289,6 +289,9 @@ export const databaseBackup = inngest.createFunction(
   // 03:30 IST. Half an hour after the weekly retention sweep, so the backup
   // records what retention left behind rather than racing it, and well clear of
   // the 02:00-02:10 spawn and reminder cluster.
+  // Stays on one timezone deliberately. This is platform maintenance, not a
+  // per-org notification: there is one database and it needs one backup a
+  // night, not one per timezone the customers are in.
   { cron: 'TZ=Asia/Kolkata 30 3 * * *' },
 
   async ({ step }) => {

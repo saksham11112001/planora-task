@@ -137,6 +137,18 @@ async function fetchSettings(): Promise<OrgSettings> {
       attendance:         raw.attendance         !== undefined ? raw.attendance         : false,
       crm:                raw.crm                !== undefined ? raw.crm                : false,
     }
+
+    // The ICAI catalogue is the only statutory catalogue that exists. An org
+    // in a country without one has no business seeing CA Compliance, DSC
+    // Expiry, Notices, Pending Docs, Annual Calendar or Missed Tasks in its
+    // sidebar, whatever the stored toggle says — so the country decides and
+    // the toggle only applies where the catalogue does. getCountry() falls
+    // back to India for anything it does not recognise, and /api/settings/
+    // locale no longer sniffs the IP, so no existing org can lose this.
+    const resolvedCountry: string = localeRes?.data?.country ?? DEFAULT_COUNTRY
+    if (getCountry(resolvedCountry).complianceCatalogue !== 'icai') {
+      nav.ca_compliance_mode = false
+    }
     // permissionsRes.data is now { role_permissions, user_permissions } or null (legacy shape)
     const permData = permissionsRes.data
     const rolePermissions: RolePermissions | null =
@@ -155,7 +167,7 @@ async function fetchSettings(): Promise<OrgSettings> {
       navFeatures:      nav,
       rolePermissions,
       userPermissions,
-      country:          localeRes?.data?.country ?? DEFAULT_COUNTRY,
+      country:          resolvedCountry,
       loading:          false,
     }
   } catch {

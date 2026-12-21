@@ -2,7 +2,8 @@ import { inngest }           from '../client'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { shiftDays }         from '@/lib/utils/recurringSchedule'
 import { SPAWN_GRACE_DAYS, decideSpawn } from '@/lib/ca/spawnDecision'
-import { todayInCountry, DEFAULT_COUNTRY } from '@/lib/locale/countries'
+import { todayInCountry, DEFAULT_COUNTRY, getCountry } from '@/lib/locale/countries'
+import { countriesAtLocalTime, localCronTriggers } from '../orgClock'
 import { fetchAllRows, chunk } from '@/lib/supabase/fetchAll'
 
 /**
@@ -25,16 +26,36 @@ export const caComplianceSpawn = inngest.createFunction(
     name:        'Daily: spawn CA compliance tasks for clients',
     concurrency: { limit: 1 },
   },
-  // Fires daily at 7:20 AM IST AND can be triggered manually from /api/ca/trigger.
+  // Fires daily at 7:20 AM in each org's own timezone AND can be triggered
+  // manually from /api/ca/trigger.
   //
   // Staggered, not simultaneous. This and two other heavy jobs all ran at 7:00,
   // so three full-table walks hit one shared-CPU database at the same instant
   // every morning. Still well before the 8:00 reminder pass, which needs the
   // tasks this spawns to already exist.
-  [{ cron: '50 1 * * *' }, { event: 'ca/compliance-spawn-manual' }],
+  // One trigger per timezone group; the first is 'TZ=Asia/Kolkata 20 7 * * *',
+  // the same instant as the '50 1 * * *' UTC expression it replaces.
+  [...localCronTriggers(7, 20), { event: 'ca/compliance-spawn-manual' }],
 
-  async ({ step }) => {
+  async ({ event, step }) => {
     const admin = createAdminClient()
+
+    // Which countries is this firing for? null means a manual trigger, which
+    // is deliberate and covers every org whatever the hour.
+    //
+    // Memoised in a step on purpose. It is derived from the wall clock, and a
+    // replay 20 minutes later would otherwise decide nobody was due and return
+    // before finishing the batches it had already planned.
+    const dueCountries: string[] | null = await step.run('resolve-local-slot', async () =>
+      event.name === 'ca/compliance-spawn-manual' ? null : countriesAtLocalTime(7, 20))
+
+    if (dueCountries?.length === 0) {
+      return {
+        skipped: 'no country at 07:20 local', date_checked: null, distinct_org_dates: 0,
+        assignments_checked: 0, tasks_spawned: 0, already_existed: 0, cap_hit: false, deferred: 0,
+      }
+    }
+    const activeCountries = dueCountries ? new Set(dueCountries) : null
 
     // "Today" per ORG, not one hardcoded IST date for the whole platform.
     //
@@ -47,14 +68,19 @@ export const caComplianceSpawn = inngest.createFunction(
     // Resolved inside a step so it is memoised — the spawn batches below are
     // addressed by position, so a replay that crossed midnight would
     // otherwise plan different work than the batch ids already stand for.
-    const todayByOrgArr: [string, string][] = await step.run('resolve-today-per-org', async () => {
+    const todayByOrgArr: [string, string, string][] = await step.run('resolve-today-per-org', async () => {
       const { data } = await admin.from('org_settings').select('org_id, locale')
-      return (data ?? []).map((r: any) => [
-        r.org_id as string,
-        todayInCountry((r.locale as { country?: string } | null)?.country),
-      ] as [string, string])
+      return (data ?? []).map((r: any) => {
+        const code = getCountry((r.locale as { country?: string } | null)?.country).code
+        return [r.org_id as string, todayInCountry(code), code] as [string, string, string]
+      })
     })
-    const todayByOrg = new Map<string, string>(todayByOrgArr)
+    const todayByOrg   = new Map<string, string>(todayByOrgArr.map(([id, day]) => [id, day]))
+    const countryByOrg = new Map<string, string>(todayByOrgArr.map(([id, , code]) => [id, code]))
+
+    /** Is this org part of the firing? Always true for a manual trigger. */
+    const inScope = (orgId: string) =>
+      !activeCountries || activeCountries.has(countryByOrg.get(orgId) ?? DEFAULT_COUNTRY)
 
     // Fallback for an org with no settings row yet. India is the launch
     // market and the only one with a statutory catalogue shipped by default,
@@ -101,7 +127,10 @@ export const caComplianceSpawn = inngest.createFunction(
         console.error('[caComplianceSpawn] fetch assignments:', msg)
         throw new Error(`Could not read CA client assignments: ${msg}`)
       }
-      return data
+      // Filtering here is enough: every spawn below is planned from this list,
+      // so an org outside this firing produces no work at all. Without it a firm
+      // abroad would be spawned for at India's 7:20 as well as at its own.
+      return (data ?? []).filter((a: any) => inScope(a.org_id as string))
     })
 
     // ── 2. Build a Set of already-created (assignment_id, due_date) pairs ──

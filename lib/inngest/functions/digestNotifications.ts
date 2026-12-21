@@ -5,6 +5,7 @@ import { digestEmailHtml }      from '@/lib/email/templates/digestEmail'
 import { FROM }                 from '@/lib/email/resend'
 import { sendAppUsageEmail }    from '@/lib/email/audience'
 import { chunk, PAGE_SIZE }     from '@/lib/supabase/fetchAll'
+import { localCronTriggers, orgScopeAtLocalTime } from '../orgClock'
 
 const APP_URL = process.env.NEXT_PUBLIC_APP_URL ?? 'https://upfloat.co'
 
@@ -67,8 +68,18 @@ const SEND_BUDGET_MS = 4 * 60_000
  */
 const MAX_CONSECUTIVE_FAILURES = 10
 
-async function runDigest(slot: 'morning' | 'evening') {
+async function runDigest(slot: 'morning' | 'evening', hour: number, minute: number) {
   const admin = createAdminClient()
+
+  // Which orgs is this firing for? The function now has one cron trigger per
+  // timezone, so most runs belong to a zone with no orgs in it and should do
+  // nothing at all. A null scope means no country is at this local time.
+  const scope = await orgScopeAtLocalTime(admin, hour, minute)
+  if (!scope) return { sent: 0, orgs: 0, stoppedEarly: null, skipped: 'no country at this local time' }
+  if (scope.onlyOrgIds?.length === 0) {
+    return { sent: 0, orgs: 0, stoppedEarly: null, skipped: `no orgs in ${scope.countries.join(',')}` }
+  }
+
   const deadline = Date.now() + SEND_BUDGET_MS
 
   const staleCutoff = new Date(Date.now() - STALE_AFTER_DAYS * 86_400_000).toISOString()
@@ -96,13 +107,23 @@ async function runDigest(slot: 'morning' | 'evening') {
   // (digest is now the default; immediate-mode orgs send directly and never queue).
   // Oldest first and capped, so a spike is spread across slots rather than
   // attempted in one run.
-  const { data: pending } = await admin
+  //
+  // Scoped to the firing. For the default country the query is left exactly
+  // as it was and the few orgs that are elsewhere are dropped below — the
+  // strongest guarantee that India's digest still reads the same rows in the
+  // same order. Elsewhere the id list is short, so `.in()` is cheap and keeps
+  // the run's cap from being eaten by an Indian backlog.
+  let pendingQuery = admin
     .from('notification_queue')
     .select('id, org_id, user_id, user_email, event_type, subject, created_at')
     .is('sent_at', null)
+  if (scope.onlyOrgIds) pendingQuery = pendingQuery.in('org_id', scope.onlyOrgIds)
+
+  const { data: allPending } = await pendingQuery
     .order('created_at', { ascending: true })
     .limit(MAX_ITEMS_PER_RUN)
 
+  const pending = allPending?.filter(r => scope.includes(r.org_id as string))
   if (!pending?.length) return { sent: 0, orgs: 0, stoppedEarly: null }
 
   // Org and recipient names, both resolved in batches BEFORE the send loop.
@@ -176,6 +197,9 @@ async function runDigest(slot: 'morning' | 'evening') {
       })
 
       const slotLabel = slot === 'morning' ? '8 AM' : '6 PM'
+      // The hour is now local to the reader, so only an Indian reader's
+      // subject still names IST. Theirs is unchanged, character for character.
+      const zoneSuffix = scope.countryOf(orgId) === 'IN' ? ' IST' : ''
 
       try {
         // The Brevo wrapper RETURNS errors rather than throwing — check the
@@ -187,7 +211,7 @@ async function runDigest(slot: 'morning' | 'evening') {
         const { error: sendErr } = await sendAppUsageEmail({
           from:    FROM,
           to:      userEmail,
-          subject: `📬 upFloat digest (${slotLabel} IST) — ${items.length} update${items.length === 1 ? '' : 's'}`,
+          subject: `📬 upFloat digest (${slotLabel}${zoneSuffix}) — ${items.length} update${items.length === 1 ? '' : 's'}`,
           html,
         }) ?? {}
         if (sendErr) {
@@ -221,19 +245,21 @@ async function runDigest(slot: 'morning' | 'evening') {
   return { sent: totalSent, orgs: orgIds.length, stoppedEarly }
 }
 
-// ── Morning digest — 8:15 AM IST ─────────────────────────────────────────
-// Intentionally 15 min after dailyReminders (8:00 AM IST) so that all
+// ── Morning digest — 8:15 AM in each org's own timezone ───────────────────────────
+// Intentionally 15 min after dailyReminders (8:00 AM local) so that all
 // due-soon / escalation / approval items queued by that job are captured
 // in this flush rather than deferred to the evening slot.
+// One trigger per timezone group. The first is 'TZ=Asia/Kolkata 15 8 * * *',
+// which is exactly what this function fired on before.
 export const digestMorning = inngest.createFunction(
-  { id: 'digest-morning', name: 'Morning digest (8:15 AM IST)' },
-  { cron: 'TZ=Asia/Kolkata 15 8 * * *' },
-  async () => runDigest('morning')
+  { id: 'digest-morning', name: 'Morning digest (8:15 AM local)' },
+  localCronTriggers(8, 15),
+  async () => runDigest('morning', 8, 15)
 )
 
-// ── Evening digest — 6:00 PM IST (12:30 PM UTC) ──────────────────────────
+// ── Evening digest — 6:00 PM in each org's own timezone ────────────────
 export const digestEvening = inngest.createFunction(
-  { id: 'digest-evening', name: 'Evening digest (6 PM IST)' },
-  { cron: 'TZ=Asia/Kolkata 0 18 * * *' },
-  async () => runDigest('evening')
+  { id: 'digest-evening', name: 'Evening digest (6 PM local)' },
+  localCronTriggers(18, 0),
+  async () => runDigest('evening', 18, 0)
 )

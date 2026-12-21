@@ -134,6 +134,9 @@ export const dataRetention = inngest.createFunction(
     concurrency: { limit: 1 },
   },
   // Sunday 03:00 IST — the quietest slot, and clear of every other job.
+  // Stays on one timezone deliberately, for the same reason as the backup:
+  // one database, one weekly sweep. Running it per timezone would do the same
+  // work six times over.
   { cron: 'TZ=Asia/Kolkata 0 3 * * 0' },
 
   async ({ step }) => {

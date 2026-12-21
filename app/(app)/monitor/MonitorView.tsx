@@ -62,10 +62,12 @@ interface Props {
 }
 
 const STATUS_CONFIG: Record<string, { label: string; color: string; bg: string }> = {
-  todo:      { label: 'To do',            color: '#64748b', bg: 'rgba(100,116,139,0.10)' },
-  in_review: { label: 'Pending approval', color: '#7c3aed', bg: 'rgba(124,58,237,0.10)'  },
-  completed: { label: 'Completed',        color: '#16a34a', bg: 'rgba(22,163,74,0.10)'   },
-  cancelled: { label: 'Cancelled',        color: '#94a3b8', bg: 'rgba(148,163,184,0.08)' },
+  todo:           { label: 'To do',               color: '#64748b', bg: 'rgba(100,116,139,0.10)' },
+  pending_senior: { label: 'Pending from Senior', color: '#d97706', bg: 'rgba(217,119,6,0.10)'   },
+  pending_client: { label: 'Pending from Client', color: '#0891b2', bg: 'rgba(8,145,178,0.10)'   },
+  in_review:      { label: 'Pending approval',    color: '#7c3aed', bg: 'rgba(124,58,237,0.10)'  },
+  completed:      { label: 'Completed',           color: '#16a34a', bg: 'rgba(22,163,74,0.10)'   },
+  cancelled:      { label: 'Cancelled',           color: '#94a3b8', bg: 'rgba(148,163,184,0.08)' },
 }
 const PRIORITY_DOT: Record<string, string> = {
   urgent: '#dc2626', high: '#ea580c', medium: '#ca8a04', low: '#16a34a', none: '#94a3b8',

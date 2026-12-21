@@ -160,9 +160,12 @@ export function BillingView({ orgName, currentPlan, status, subscriptionId, tria
           key:         data.key_id,
           order_id:    data.order_id,
           amount:      data.amount,
-          currency:    'INR',
+          // From the server. Hardcoding 'INR' here is half of how an
+          // Australian firm came to be quoted A$115 and charged ₹2,948.82:
+          // the page priced in one currency and the checkout in another.
+          currency:    data.currency ?? 'INR',
           name:        'upFloat',
-          description: `${plan.charAt(0).toUpperCase() + plan.slice(1)} Plan — First month (discounted)`,
+          description: data.description ?? `${plan.charAt(0).toUpperCase() + plan.slice(1)} Plan — First month (discounted)`,
           image:       '/favicon.svg',
           prefill:     { name: data.org_name, email: data.email },
           theme:       { color: '#0d9488' },
@@ -178,6 +181,7 @@ export function BillingView({ orgName, currentPlan, status, subscriptionId, tria
                 coupon_code:         data.coupon_code,
                 billing_cycle:       data.billing_cycle,
                 amount_paise:        data.amount,
+                currency:            data.currency,
               }),
             })
             if (verifyRes.ok) {
@@ -199,7 +203,7 @@ export function BillingView({ orgName, currentPlan, status, subscriptionId, tria
           key:             data.key_id,
           subscription_id: data.subscription_id,
           name:            'upFloat',
-          description:     `${plan.charAt(0).toUpperCase() + plan.slice(1)} Plan — Monthly`,
+          description:     data.description ?? `${plan.charAt(0).toUpperCase() + plan.slice(1)} Plan — Monthly`,
           image:           '/favicon.svg',
           prefill:         { name: data.org_name, email: data.email },
           theme:           { color: '#0d9488' },
@@ -549,6 +553,14 @@ export function BillingView({ orgName, currentPlan, status, subscriptionId, tria
           </div>
         )}
 
+        {!annual && countryProfile.currency !== 'INR' && (
+          <p style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 14, textAlign: 'center' }}>
+            Monthly plans outside India are charged one month at a time and do not
+            auto-renew — you will need to renew from this page. Annual billing is a
+            single payment for the year.
+          </p>
+        )}
+
         <p style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 16, textAlign: 'center' }}>
           All payments processed securely · Cancel anytime · No hidden fees
         </p>
@@ -785,18 +797,26 @@ export function BillingView({ orgName, currentPlan, status, subscriptionId, tria
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
             <div>
               <h2 style={{ margin: 0, fontSize: 17, fontWeight: 700, color: 'var(--text-primary)' }}>Billing details</h2>
-              <p style={{ margin: '4px 0 0', fontSize: 12, color: 'var(--text-muted)' }}>Required to generate your GST tax invoice</p>
+              <p style={{ margin: '4px 0 0', fontSize: 12, color: 'var(--text-muted)' }}>
+                {countryProfile.code === 'IN'
+                  ? 'Required to generate your GST tax invoice'
+                  : 'Required to generate your tax invoice'}</p>
             </div>
             <button onClick={() => { setShowGstModal(false); setPendingPlan(null) }} style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: 20 }}>×</button>
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <GstField label="Legal / company name *" hint="As registered with GST / ROC">
+            <GstField label="Legal / company name *"
+              hint={countryProfile.code === 'IN' ? 'As registered with GST / ROC' : 'As registered with your company registry'}>
               <input value={gst.legal_name} onChange={e => setGst(g => ({ ...g, legal_name: e.target.value }))} placeholder={orgName} style={gstInput} />
             </GstField>
-            <GstField label="GSTIN" hint="15-character GST Identification Number (optional but recommended)">
-              <input value={gst.gstin} onChange={e => setGst(g => ({ ...g, gstin: e.target.value.toUpperCase() }))} placeholder="e.g. 27AABCU9603R1ZX" maxLength={15} style={gstInput} />
-            </GstField>
+            {countryProfile.code === 'IN'
+              ? <GstField label="GSTIN" hint="15-character GST Identification Number (optional but recommended)">
+                  <input value={gst.gstin} onChange={e => setGst(g => ({ ...g, gstin: e.target.value.toUpperCase() }))} placeholder="e.g. 27AABCU9603R1ZX" maxLength={15} style={gstInput} />
+                </GstField>
+              : <GstField label="Tax / business number" hint="ABN, VAT, EIN or local equivalent (optional)">
+                  <input value={gst.gstin} onChange={e => setGst(g => ({ ...g, gstin: e.target.value.toUpperCase() }))} placeholder="e.g. 51 824 753 556" maxLength={20} style={gstInput} />
+                </GstField>}
             <GstField label="Address line 1">
               <input value={gst.address_line1} onChange={e => setGst(g => ({ ...g, address_line1: e.target.value }))} placeholder="Building / street / locality" style={gstInput} />
             </GstField>
