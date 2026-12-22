@@ -8,6 +8,7 @@ import { buildPresumptionPack } from '@/lib/msme/presumption'
 import { classifyBounce, bounceCopy } from '@/lib/msme/bounceKind'
 import type { BounceKind } from '@/lib/msme/bounceKind'
 import { msmeToday } from '@/lib/msme/today'
+import { planSends, summarisePlan } from '@/lib/msme/sendEligibility'
 import type { PresumptionPack } from '@/lib/msme/presumption'
 import * as XLSX from 'xlsx'
 import { MSME_PACKS, selectableFinancialYears } from '@/lib/msme/packs'
@@ -46,6 +47,10 @@ interface Vendor {
    *  keyed in a reply that arrived by email or on paper. */
   source: 'form' | 'offline'
   offline_note: string | null
+  /** When a link for this half-year was copied to be shared by hand instead
+   *  of emailed. Not a chase — it never moves email_count — but it is the
+   *  only thing that explains a vendor who answered with 0 emails sent. */
+  link_copied_at: string | null
   /** Set while chasing is paused for THIS half-year. Null means it runs. */
   reminders_stopped_at: string | null
   /**
@@ -58,6 +63,13 @@ interface Vendor {
    * slot would show a returning vendor as locked although they are paid for.
    */
   lifetime_email_count: number
+  /**
+   * Whether this vendor's slot is already paid for in the CURRENT financial
+   * year. Not derivable from lifetime_email_count — a vendor emailed last
+   * year has a lifetime count but still costs a slot now — and the bulk
+   * button needs the exact answer to say how many it can really send.
+   */
+  counted_this_year: boolean
   declaration_id: string | null
   period_end: string
   /** The client company whose supplier this is; null = held at firm level. */
@@ -249,6 +261,39 @@ export function MsmeView({ userRole, orgName }: Props) {
   // e.g. [7,14,21,30] means 5 total emails: immediate + after 7, 14, 21, 30 days
   const [intervalDays,    setIntervalDays]    = useState<number[]>([7, 14, 21, 30])
   const maxEmails  = intervalDays.length + 1
+
+  // ── What a bulk send would ACTUALLY do with the current selection ─────────
+  //
+  // Run the server's own planner over the ticked vendors before the user
+  // clicks. Selecting 160 with 14 slots left used to offer "Email 160
+  // selected", send 14, and come back with 146 rows of explanation — which a
+  // firm reads as bulk send being broken, and reported as exactly that.
+  //
+  // planSends and summarisePlan are the functions /api/msme/bulk-shoot uses,
+  // given the same inputs, so the label and the outcome cannot drift. The one
+  // input the client could not supply before is counted_this_year: slots
+  // belong to a financial year, so whether a vendor costs one is not
+  // answerable from lifetime_email_count. The vendors API now returns it.
+  const bulkPlan = useMemo(() => {
+    const chosen = vendors.filter(v => checkedIds.has(v.id))
+    const plan = planSends(chosen, v => ({
+      emailBounced:       !!v.email_bounced,
+      bounceReason:       v.bounce_reason,
+      periodStatus:       v.status,
+      periodEmailCount:   v.email_count,
+      lifetimeEmailCount: v.lifetime_email_count,
+      emailedThisYear:    v.counted_this_year,
+      maxEmails,
+    }), Math.max(0, vendorLimit - slotsUsed))
+    return {
+      ...summarisePlan(plan),
+      // The ids that will really be sent to. The optimistic update marks only
+      // these: marking every ticked vendor as emailed showed 160 rows flip to
+      // "1/5 · Awaited reply" and snap back seconds later, which is the other
+      // half of "the email never went but it says it did".
+      sendableIds: new Set(plan.filter(p => p.decision.send).map(p => p.vendor.id)),
+    }
+  }, [vendors, checkedIds, maxEmails, vendorLimit, slotsUsed])
   const [showSettings,    setShowSettings]    = useState(false)
   const [draftIntervals,  setDraftIntervals]  = useState<number[]>([7, 14, 21, 30])
   const [savingSchedule,  setSavingSchedule]  = useState(false)
@@ -775,11 +820,19 @@ export function MsmeView({ userRole, orgName }: Props) {
     const ids = Array.from(checkedIds).filter(id => unlockedIds.has(id))
     if (ids.length === 0) return
 
-    // Optimistic update: immediately mark eligible vendors as emailed in local state.
-    // email_count here is THIS period's chase count, so a returning vendor whose
-    // cycle has not started yet is correctly shown as going from 0 to 1.
+    // Optimistic update, for the vendors that will actually be emailed.
+    //
+    // This used to mark EVERY ticked vendor. With 160 ticked and 14 slots
+    // left, all 160 flipped to "Awaited reply · 1/5" and snapped back when the
+    // refetch landed seconds later — the UI claiming 146 emails that were
+    // never sent. bulkPlan.sendableIds is the server's own verdict, so the
+    // rows that change here are the rows that change for real.
+    //
+    // email_count is THIS period's chase count, so a returning vendor whose
+    // cycle has not started yet correctly goes from 0 to 1.
+    const willSend = bulkPlan.sendableIds
     setVendors(prev => prev.map(v =>
-      ids.includes(v.id) && v.email_count === 0 && v.status !== 'submitted' && v.status !== 'not_msme'
+      willSend.has(v.id) && v.email_count === 0
         ? { ...v, status: 'emailed' as const, email_count: 1,
             // The slot ledger only moves on a vendor's very first email ever.
             lifetime_email_count: v.lifetime_email_count + 1 }
@@ -787,7 +840,10 @@ export function MsmeView({ userRole, orgName }: Props) {
     ))
     setCheckedIds(new Set())
     setBulkShooting(true)
-    setBulkProgress({ sent: 0, total: ids.length })
+    // The count that will actually be sent, snapshotted BEFORE the selection
+    // is cleared below — bulkPlan is derived from checkedIds and collapses to
+    // zero the moment that empties.
+    setBulkProgress({ sent: 0, total: willSend.size })
 
     try {
       const res  = await fetch('/api/msme/bulk-shoot', {
@@ -1590,16 +1646,26 @@ export function MsmeView({ userRole, orgName }: Props) {
           ? `You're over halfway — ${completedCount} done, ${total - completedCount} more to go. Keep it up!`
           : pct >= 25
           ? `Good progress! ${completedCount} responded. Email the remaining ${total - completedCount} to stay on track.`
-          : `${completedCount} responded so far. ${total - emailedCount > 0 ? `${total - emailedCount} vendor${total - emailedCount > 1 ? 's' : ''} still haven't been contacted.` : 'Hang tight — reminders are going out automatically.'}`
+          // counts.pending, NOT total - emailedCount. The old sum called every
+          // vendor with no emails "not contacted", which swept in the ones who
+          // had already answered a link shared by hand — so this line read 164
+          // while the NOT CONTACTED card right below it read 160. Two
+          // definitions of the same word, four apart, on one screen.
+          : `${completedCount} responded so far. ${counts.pending > 0 ? `${counts.pending} vendor${counts.pending > 1 ? 's' : ''} still haven't been contacted.` : 'Hang tight — reminders are going out automatically.'}`
 
         return (
           <div style={{ background: '#ffffff', border: '1.5px solid #e2e8f0', borderRadius: 12, padding: '18px 22px', marginBottom: 20, boxShadow: '0 1px 4px rgba(0,0,0,0.04)' }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
               <span style={{ fontSize: 14, fontWeight: 700, color: '#0f172a' }}>Compliance Progress</span>
               <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+                {/* "emailed", not "contacted": this counts vendors who were
+                    sent an email. A vendor who answered a link shared on
+                    WhatsApp was contacted too, and is counted in responded —
+                    calling this one "contacted" made the two look like they
+                    disagreed. */}
                 {emailedCount > 0 && completedCount < total && (
                   <span style={{ fontSize: 12, color: '#64748b' }}>
-                    <span style={{ fontWeight: 700, color: '#ea580c' }}>{emailedCount}</span> contacted
+                    <span style={{ fontWeight: 700, color: '#ea580c' }}>{emailedCount}</span> emailed
                   </span>
                 )}
                 <span style={{ fontSize: 13, fontWeight: 800, color: ACCENT }}>
@@ -1772,27 +1838,97 @@ export function MsmeView({ userRole, orgName }: Props) {
             <EmptyState search={search} onAdd={canManage ? () => setShowAdd(true) : undefined} onImport={canManage ? () => setShowImport(true) : undefined} />
           ) : (
             <div data-tour="msme-table">
-            {/* Bulk action bar */}
-            {checkedIds.size > 0 && (
+            {/* ── The way in to bulk send ──────────────────────────────
+                The bar below only exists once something is ticked, so a firm
+                looking at 160 rows of individual "Shoot" buttons saw no bulk
+                option at all and said so. This is the affordance: visible
+                whenever there is anyone left to chase, and it does the
+                selecting. The honest count on the bar takes over from there.
+                Scoped to what is on screen, so it never ticks rows the
+                current filter is hiding. */}
+            {canManage && checkedIds.size === 0 && (() => {
+              const unchased = filtered.filter(v => v.status === 'pending')
+              if (unchased.length < 2) return null
+              return (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 16px', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 10, marginBottom: 10, flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: 13, color: '#475569' }}>
+                    {unchased.length} vendor{unchased.length > 1 ? 's' : ''} {filterStatus === 'all' ? 'in this list have' : 'have'} not been contacted yet.
+                  </span>
+                  <button
+                    onClick={() => setCheckedIds(new Set(unchased.map(v => v.id)))}
+                    style={{ ...ghostBtn, padding: '6px 14px', fontSize: 12, borderColor: ACCENT, color: ACCENT }}
+                  >
+                    ✉ Select all {unchased.length} to email
+                  </button>
+                </div>
+              )
+            })()}
+
+            {/* Bulk action bar.
+                Stays mounted while the send runs. It used to unmount the
+                instant handleBulkShoot cleared the selection, so the
+                "Sending…" state was unreachable and a 160-vendor send showed
+                no sign of life at all — which is its own reason to conclude
+                that bulk send does nothing. */}
+            {(checkedIds.size > 0 || bulkShooting) && (
               <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '10px 16px', background: `${ACCENT}12`, border: `1.5px solid ${ACCENT}40`, borderRadius: 10, marginBottom: 10, flexWrap: 'wrap' }}>
-                <span style={{ fontSize: 13, fontWeight: 600, color: '#0f172a' }}>{checkedIds.size} vendor{checkedIds.size > 1 ? 's' : ''} selected</span>
+                {!bulkShooting && (
+                  <span style={{ fontSize: 13, fontWeight: 600, color: '#0f172a' }}>{checkedIds.size} vendor{checkedIds.size > 1 ? 's' : ''} selected</span>
+                )}
                 <button
                   onClick={handleBulkShoot}
-                  disabled={bulkShooting}
-                  style={{ ...primaryBtn, padding: '7px 16px', fontSize: 13 }}
+                  disabled={bulkShooting || bulkPlan.sendable === 0}
+                  title={bulkPlan.sendable === 0
+                    ? 'None of the selected vendors can be emailed right now'
+                    : bulkPlan.sendable < checkedIds.size
+                    ? `${bulkPlan.sendable} of ${checkedIds.size} can be emailed now`
+                    : undefined}
+                  style={{ ...primaryBtn, padding: '7px 16px', fontSize: 13,
+                    ...(bulkPlan.sendable === 0 ? { opacity: 0.5, cursor: 'not-allowed' } : {}) }}
                 >
-                  {bulkShooting ? `Sending ${bulkProgress?.total ?? checkedIds.size} emails…` : `✉ Email ${checkedIds.size} selected`}
+                  {/* Says what it will do, not how many are ticked. The old
+                      label promised the selection and delivered the slot
+                      budget. */}
+                  {bulkShooting
+                    ? `Sending ${bulkProgress?.total ?? 0} email${bulkProgress?.total === 1 ? '' : 's'}… this can take a minute`
+                    : bulkPlan.sendable === 0
+                    ? '✉ None can be emailed'
+                    : bulkPlan.sendable < checkedIds.size
+                    ? `✉ Email ${bulkPlan.sendable} of ${checkedIds.size}`
+                    : `✉ Email ${checkedIds.size} selected`}
                 </button>
-                {canAdmin && (
+                {/* The shortfall, before the click rather than as a list of
+                    skipped rows after it. */}
+                {!bulkShooting && bulkPlan.blockedBySlots > 0 && (
+                  <span style={{ fontSize: 12, color: '#b45309', fontWeight: 600 }}>
+                    {bulkPlan.blockedBySlots} need{bulkPlan.blockedBySlots === 1 ? 's' : ''} more slots
+                    {canAdmin && (
+                      <button
+                        onClick={() => setShowUpgrade(true)}
+                        style={{ marginLeft: 6, background: 'none', border: 'none', padding: 0, font: 'inherit', color: ACCENT, textDecoration: 'underline', cursor: 'pointer' }}
+                      >Buy slots</button>
+                    )}
+                  </span>
+                )}
+                {!bulkShooting && bulkPlan.blockedOther > 0 && (
+                  <span style={{ fontSize: 12, color: '#64748b' }}>
+                    {bulkPlan.blockedOther} already answered or cannot be emailed
+                  </span>
+                )}
+                {/* Hidden, not merely disabled, while a send runs: the
+                    selection is already cleared by then, so both would be
+                    acting on nothing. */}
+                {canAdmin && !bulkShooting && (
                   <button
                     onClick={handleBulkDelete}
-                    disabled={bulkShooting}
                     style={{ ...ghostBtn, padding: '7px 14px', fontSize: 13, color: '#dc2626', borderColor: '#fecaca' }}
                   >
                     🗑 Delete selected
                   </button>
                 )}
-                <button onClick={() => setCheckedIds(new Set())} style={{ ...ghostBtn, padding: '7px 12px', fontSize: 12 }}>Clear</button>
+                {!bulkShooting && (
+                  <button onClick={() => setCheckedIds(new Set())} style={{ ...ghostBtn, padding: '7px 12px', fontSize: 12 }}>Clear</button>
+                )}
               </div>
             )}
 
@@ -1944,6 +2080,21 @@ export function MsmeView({ userRole, orgName }: Props) {
                               ✎ Recorded by firm
                             </span>
                           )}
+                          {/* Reached by a link shared by hand. Shown whatever
+                              the status: before a reply it says the vendor has
+                              been approached despite 0 emails, and after one it
+                              explains how a response arrived from a vendor the
+                              email counters say was never contacted. That gap
+                              is what made four answered vendors look like a
+                              bug. */}
+                          {v.link_copied_at && v.source !== 'offline' && (
+                            <span
+                              title={`Form link copied on ${new Date(v.link_copied_at).toLocaleDateString('en-IN')} to be shared by hand — no email was sent`}
+                              style={{ marginLeft: 6, background: '#eff6ff', color: '#1d4ed8', padding: '3px 8px', borderRadius: 12, fontSize: 10, fontWeight: 700 }}
+                            >
+                              🔗 Link shared
+                            </span>
+                          )}
                           {v.reminders_stopped_at && v.status === 'emailed' && (
                             <span
                               title="Reminder emails are paused for this period"
@@ -1958,6 +2109,15 @@ export function MsmeView({ userRole, orgName }: Props) {
                         </td>
                         <td style={{ padding: '12px 14px', textAlign: 'center', color: exhausted ? '#dc2626' : '#64748b', fontWeight: exhausted ? 700 : 400 }}>
                           {`${v.email_count}/${maxEmails}`}
+                          {/* A bare "0/5" beside "Submitted ✓" is the single
+                              thing that read as broken. The count is right —
+                              no email was sent — so the cell says why rather
+                              than the number being changed. */}
+                          {v.email_count === 0 && (v.link_copied_at || v.source === 'offline') && (
+                            <span style={{ display: 'block', fontSize: 10, color: '#94a3b8', fontWeight: 400, marginTop: 2 }}>
+                              {v.source === 'offline' ? 'recorded by firm' : 'link shared'}
+                            </span>
+                          )}
                         </td>
                         <td style={{ padding: '12px 14px' }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>

@@ -53,7 +53,7 @@ export const DECLARATION_COLS =
   'cert_url, proof_url, declarant_name, declared_at, consent_at, submitted_at, ' +
   'email_count, last_emailed_at, email_bounced, bounce_reason, created_at, updated_at, ' +
   'source, recorded_by, offline_note, reminders_stopped_at, reminders_stopped_by, ' +
-  'reminders_stopped_reason'
+  'reminders_stopped_reason, link_copied_at, link_copied_by'
 
 export interface Declaration {
   id:          string
@@ -88,6 +88,11 @@ export interface Declaration {
   reminders_stopped_at:     string | null
   reminders_stopped_by:     string | null
   reminders_stopped_reason: string | null
+  /** When a magic link for this period was last copied to be shared by hand
+   *  (WhatsApp, a phone call) instead of emailed. Not a chase: it does not
+   *  move email_count and does not stop the cron from emailing properly. */
+  link_copied_at:      string | null
+  link_copied_by:      string | null
 }
 
 /**

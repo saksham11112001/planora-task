@@ -133,7 +133,26 @@ export async function POST(
   const unsubscribeUrl = `${APP_URL}/api/msme/unsubscribe/${rawToken}`
 
   if (copyOnly) {
-    // Return link only — no email sent, no email_count increment
+    // Return link only — no email sent, no email_count increment.
+    //
+    // email_count stays put deliberately: copying a link is not a chase, and
+    // counting it would consume one of the five reminders the vendor is owed.
+    // But the act still has to be recorded somewhere, or a vendor who answers
+    // a WhatsApped link shows up as "Submitted ✓ · 0/5" with nothing on the
+    // screen explaining how they were reached — which reads as a bug, and was
+    // reported as one.
+    //
+    // Best-effort: the link is already generated and the firm is waiting on
+    // it. Losing the provenance stamp is worth less than failing the copy.
+    if (declaration) {
+      const { error: stampErr } = await admin
+        .from('msme_declarations')
+        .update({ link_copied_at: new Date().toISOString(), link_copied_by: user.id })
+        .eq('id', declaration.id)
+      if (stampErr) {
+        console.warn('[shoot-email] link copied but stamp failed for vendor', id, stampErr.message)
+      }
+    }
     return NextResponse.json({ ok: true, formUrl, period_end: periodEnd })
   }
 

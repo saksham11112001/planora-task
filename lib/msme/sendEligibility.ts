@@ -174,6 +174,30 @@ export interface PlanItem<T> {
  * dropped one vendor with no reason attached. Here every vendor gets a
  * decision, and the caller can report exactly why each was skipped.
  */
+/**
+ * What a plan would actually do, in three numbers.
+ *
+ * The bulk-send button needs this BEFORE the user clicks. Selecting 160
+ * vendors with 14 slots left used to offer "Email 160 selected", send 14 and
+ * return 146 rows of explanation — the firm's reading of which was that bulk
+ * send did not work. Running the same plan up front lets the button say what
+ * it will do, using the very function the server will use, so the promise and
+ * the outcome cannot drift.
+ */
+export function summarisePlan<T>(plan: PlanItem<T>[]): {
+  sendable: number
+  blockedBySlots: number
+  blockedOther: number
+} {
+  let sendable = 0, blockedBySlots = 0, blockedOther = 0
+  for (const { decision } of plan) {
+    if (decision.send) sendable++
+    else if (decision.reason === 'slot_limit') blockedBySlots++
+    else blockedOther++
+  }
+  return { sendable, blockedBySlots, blockedOther }
+}
+
 export function planSends<T>(
   vendors: T[],
   read: (v: T) => Omit<SendInput, 'slotsRemaining'>,
