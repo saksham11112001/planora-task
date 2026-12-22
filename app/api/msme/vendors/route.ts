@@ -182,6 +182,10 @@ export async function GET(req: NextRequest) {
       // vendor's own statement from staff transcription.
       source:              d?.source              ?? 'form',
       offline_note:        d?.offline_note        ?? null,
+      // When a link for this period was shared by hand instead of emailed.
+      // Without it a vendor who answered a WhatsApped link reads as
+      // "Submitted ✓ · 0/5" with nothing saying how they were reached.
+      link_copied_at:      d?.link_copied_at      ?? null,
       // Whether chasing is paused for this period. Per-period, like the chase
       // counter: a pause set for September must not silence March.
       reminders_stopped_at: d?.reminders_stopped_at ?? null,
@@ -191,6 +195,12 @@ export async function GET(req: NextRequest) {
       // both: "has this vendor ever consumed a slot" (lifetime) is a different
       // question from "how many times have we chased them this cycle".
       lifetime_email_count: v.email_count,
+      // Whether this vendor's slot is already paid for in THIS financial
+      // year. lifetime_email_count cannot answer that — a vendor emailed last
+      // year has a lifetime count but still costs a slot now — and the bulk
+      // button needs the exact answer to say how many of a selection it can
+      // actually send.
+      counted_this_year:    slots.countedVendorIds.has(v.id),
       declaration_id:       d?.id ?? null,
       period_end:           periodEnd,
     }

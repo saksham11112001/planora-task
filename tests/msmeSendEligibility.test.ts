@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { decideSend, planSends, sendSkipText } from '../lib/msme/sendEligibility.ts'
+import { decideSend, planSends, summarisePlan, sendSkipText } from '../lib/msme/sendEligibility.ts'
 import type { SendInput } from '../lib/msme/sendEligibility.ts'
 
 const base: SendInput = {
@@ -211,4 +211,63 @@ test('skip messages name the period, so a firm is not told to upgrade wrongly', 
   assert.match(sendSkipText('max_emails', 5), /Maximum 5 emails.*for this period/)
   assert.match(sendSkipText('slot_limit', 5), /Upgrade your pack/)
   assert.match(sendSkipText('bounced', 5), /unsubscribed|bounced/)
+})
+
+/* ── what the bulk button promises ───────────────────────────────────────── */
+
+/**
+ * The bulk-send button runs the plan BEFORE the click so it can say what it
+ * will do. The bug these pin down: "Email 160 selected" with 14 slots left
+ * sent 14 and returned 146 rows of explanation, which the firm read as bulk
+ * send being broken. The label now comes from the same planner the server
+ * runs, so it cannot promise more than the server will deliver.
+ */
+
+test('the summary tells a slot shortfall apart from work already done', () => {
+  const plan = planSends<V>([
+    { id: 'new1' },
+    { id: 'new2' },
+    { id: 'new3' },
+    { id: 'answered', periodStatus: 'submitted' },
+    { id: 'bounced',  emailBounced: true },
+  ], read, 2)
+  const s = summarisePlan(plan)
+  // Two slots, three new vendors: one is short. The other two are not a
+  // money problem and must not be counted as one — offering "buy slots" to
+  // fix a vendor who already answered would be nonsense.
+  assert.deepEqual(s, { sendable: 2, blockedBySlots: 1, blockedOther: 2 })
+})
+
+test('the three numbers always account for every vendor', () => {
+  const vendors: V[] = [
+    { id: 'a' }, { id: 'b', periodStatus: 'submitted' }, { id: 'c', emailBounced: true },
+    { id: 'd', periodEmailCount: 5 }, { id: 'e' }, { id: 'f', lifetimeEmailCount: 3 },
+  ]
+  for (const budget of [0, 1, 2, 5, 100]) {
+    const s = summarisePlan(planSends<V>(vendors, read, budget))
+    assert.equal(
+      s.sendable + s.blockedBySlots + s.blockedOther, vendors.length,
+      `budget ${budget} lost a vendor`,
+    )
+  }
+})
+
+test('with no slots left nothing is sendable, and the reason is the slots', () => {
+  // This is the state that produced the report. The button must say so up
+  // front rather than sending nothing and explaining afterwards.
+  const s = summarisePlan(planSends<V>([{ id: 'a' }, { id: 'b' }, { id: 'c' }], read, 0))
+  assert.deepEqual(s, { sendable: 0, blockedBySlots: 3, blockedOther: 0 })
+})
+
+test('a returning vendor stays sendable even with the budget exhausted', () => {
+  // Their slot was paid for already, so an empty budget must not stop the
+  // chase — otherwise a firm mid-cycle could never send reminder 2.
+  const s = summarisePlan(planSends<V>(
+    [{ id: 'new' }, { id: 'returning', lifetimeEmailCount: 2 }], read, 0))
+  assert.deepEqual(s, { sendable: 1, blockedBySlots: 1, blockedOther: 0 })
+})
+
+test('an empty selection summarises to all zeros rather than throwing', () => {
+  assert.deepEqual(summarisePlan(planSends<V>([], read, 5)),
+                   { sendable: 0, blockedBySlots: 0, blockedOther: 0 })
 })
