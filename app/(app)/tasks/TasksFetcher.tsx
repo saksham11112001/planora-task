@@ -10,6 +10,8 @@ import { shiftDays } from '@/lib/utils/recurringSchedule'
 // It was the widest column here, carried on up to 3,500 rows across the three
 // task reads below, on every load of the app's most-used page.
 const TASK_COLS = 'id, title, status, priority, due_date, assignee_id, approver_id, client_id, project_id, parent_task_id, approval_status, approval_required, estimated_hours, is_recurring, custom_fields, created_at, updated_at, is_billable, billable_amount, created_by, assignee:users!tasks_assignee_id_fkey(id, name, avatar_url), approver:users!tasks_approver_id_fkey(id, name), creator:users!tasks_created_by_fkey(id, name), projects(id, name, color)'
+import { isAnnualSchedule } from '@/lib/compliance/annualSchedule'
+
 const PARENT_COLS = 'id, title, status, priority'
 
 export async function TasksFetcher() {
@@ -141,15 +143,21 @@ export async function TasksFetcher() {
       : Promise.resolve({ data: [] as any[] }),
     caAssignmentIds.length > 0
       ? supabase.from('ca_client_assignments')
-          .select('id, master_task:ca_master_tasks(days_before_due)')
+          .select('id, master_task:ca_master_tasks(days_before_due, dates)')
           .eq('org_id', mb.org_id).in('id', caAssignmentIds)
       : Promise.resolve({ data: [] as any[] }),
   ])
 
   const leadDaysByAssignment: Record<string, number> = {}
+  // Does this master task fall due exactly once a year? See the helper for
+  // why the answer is the number of entries in `dates` and not a column.
+  // Read from the same join as days_before_due, so it costs no extra query.
+  const annualByAssignment: Record<string, boolean> = {}
   ;(leadRows ?? []).forEach((r: any) => {
     const d = (r.master_task as any)?.days_before_due
     if (typeof d === 'number') leadDaysByAssignment[r.id] = d
+    const annual = isAnnualSchedule((r.master_task as any)?.dates)
+    if (annual !== null) annualByAssignment[r.id] = annual
   })
 
   if (parentIds.length > 0) {
@@ -189,11 +197,20 @@ export async function TasksFetcher() {
   })
 
   // _lead_days: how many days before the due date this task was spawned.
-  // Read-only, derived here and never written back — MyTasksView uses it to
-  // park long-lead compliance work in its own section.
+  // _ca_annual: true when its master task comes round once a year.
+  // Both read-only, derived here and never written back.
+  //
+  // Either can be null — a CA task created by the importer or by the client
+  // portal carries no _assignment_id, so there is no master task to read. Null
+  // is treated as "not annual" downstream, which keeps such a task visible on
+  // the normal board rather than hiding it in a view nobody has open.
   const displayTaskList = dedupedTaskList.map((t: any) =>
     t.custom_fields?._ca_compliance === true
-      ? { ...t, _lead_days: leadDaysByAssignment[t.custom_fields?._assignment_id] ?? null }
+      ? {
+          ...t,
+          _lead_days: leadDaysByAssignment[t.custom_fields?._assignment_id] ?? null,
+          _ca_annual: annualByAssignment[t.custom_fields?._assignment_id]   ?? null,
+        }
       : t
   )
 

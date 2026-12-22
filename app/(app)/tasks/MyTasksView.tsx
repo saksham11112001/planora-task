@@ -13,6 +13,7 @@ import type { Task, TaskStatus } from '@/types'
 import { toast, useFilterStore, confirmAction} from '@/store/appStore'
 import { saveTask, removeTask, saveManyTasks } from '@/lib/tasks/mutate'
 import { UniversalFilterBar } from '@/components/filters/UniversalFilterBar'
+import { isAnnualComplianceTask } from '@/lib/compliance/annualSchedule'
 import { usePersistedState, viewPrefKey } from '@/lib/hooks/usePersistedState'
 import { mutateJson } from '@/lib/http/mutate'
 
@@ -63,37 +64,27 @@ const BOARD_COLS = [
   { status:'completed',      label:'Done',                color:'#16a34a' },
 ]
 
-// ── Annual (long-lead) compliance parking ───────────────────────────────────
-// Some CA master tasks trigger months ahead of their due date, so the spawned
-// task sits in the list for a whole quarter with nothing to actually do. Those
-// get parked in their own section instead of padding out To do.
+// ── Annual compliance tasks ─────────────────────────────────────────────────
+// The board splits in two: work that recurs through the year, and the
+// once-a-year statutory filings. The "Annual Compliance Tasks" checkbox in the
+// filter bar swaps between them, and the two sets never overlap — unticked, an
+// annual task is not shown anywhere on this screen.
 //
-// A task is "long lead" when its trigger fired this many days or more before
-// the due date (i.e. ca_master_tasks.days_before_due >= 60).
+// Annual-ness is a property of the CA MASTER TASK, not of the spawned
+// instance, which carries no cadence of its own. It arrives as `_ca_annual`,
+// derived in TasksFetcher by counting the master task's `dates` for the
+// financial year — one entry means once a year. (There is no `frequency`
+// column to read; see the comment there.)
 //
-// NOTE: every master task is seeded with days_before_due = 7 (see
-// app/api/ca/master/route.ts). Nothing qualifies until a master task is given a
-// longer lead in CA Compliance › Master Tasks — this column stays empty by
-// design until then.
-const CA_LONG_LEAD_DAYS = 60
-// ...but parking stops once the due date is this close. Without this a task
-// with a 90-day lead would stay hidden right up to its deadline — the opposite
-// of the point, which is to surface what genuinely needs doing.
-const CA_SURFACE_WITHIN_DAYS = 30
+// This replaced a different rule — park a CA task whose trigger fired 60+ days
+// before its due date. That answered "nothing to do yet", not "happens once a
+// year", and in practice matched nothing: every master task is seeded with
+// days_before_due = 7 (app/api/ca/master/route.ts), so the column it fed was
+// empty unless a lead time had been raised by hand.
 
-/** True when a CA compliance task is far enough out to park in Annual. */
-function isAnnualParked(t: Task, today: string): boolean {
-  if ((t as any).custom_fields?._ca_compliance !== true) return false
-  const lead = (t as any)._lead_days
-  if (typeof lead !== 'number' || lead < CA_LONG_LEAD_DAYS) return false
-  // Anything already in play stays in the normal flow.
-  if (['completed','cancelled','in_review'].includes(t.status)) return false
-  if (t.approval_status === 'pending') return false
-  if (!t.due_date) return false
-  const cutoff = new Date(today)
-  cutoff.setDate(cutoff.getDate() + CA_SURFACE_WITHIN_DAYS)
-  return new Date(t.due_date) > cutoff
-}
+// The test itself lives in lib/compliance/annualSchedule.ts, with the rest of
+// the reasoning and its unit tests.
+const isAnnualCompliance = (t: Task) => isAnnualComplianceTask(t)
 
 // ── Board grouping helpers ──────────────────────────────────────────────────
 const PRIO_ORDER: Record<string, number> = { urgent:0, high:1, medium:2, low:3, none:4 }
@@ -336,12 +327,13 @@ export function MyTasksView({
     viewPrefKey('tasks_focus', currentUserId), false,
     v => typeof v === 'boolean',
   )
-  // Which annual compliance groups are expanded — held here rather than inside
-  // the section so it survives the parent re-rendering.
-  const [expandedAnnual, setExpandedAnnual] = useState<Set<string>>(new Set())
-  // List view shows the same grouped rows, collapsed by default — the point is
-  // to keep them out of the way, not to move the clutter one section down.
-  const [annualListOpen, setAnnualListOpen] = useState(false)
+  // Annual Compliance Tasks: ticked shows ONLY the once-a-year filings,
+  // unticked shows everything else and hides them.
+  //
+  // Deliberately NOT persisted, unlike focusMode. This one can hide an overdue
+  // statutory filing, and a preference that survives a reload is a preference
+  // somebody forgets is on.
+  const [annualOnly, setAnnualOnly] = useState(false)
   const [sortBy, setSortBy] = usePersistedState<'due_date'|'created_at'|'updated_at'>(
     viewPrefKey('tasks_sort_by', currentUserId), 'due_date',
     v => v === 'due_date' || v === 'created_at' || v === 'updated_at',
@@ -383,47 +375,68 @@ export function MyTasksView({
     return true
   }), [tasks, filterClient, filterPriority, filterStatus, filterSearch, dueDateFrom, dueDateTo, createdFrom, createdTo, updatedFrom, updatedTo, filterCreator])
 
-  // Long-lead compliance is split out of the main list here — the single point
-  // both List sections and every Board column read from, so parking it once
-  // removes it everywhere without touching either renderer.
+  // The annual / everything-else split, made once. Every List section and every
+  // Board column reads from displayTasks below, so splitting here switches the
+  // whole screen without either renderer knowing about it.
   const annualTasks = useMemo(
-    () => filteredTasks.filter(t => isAnnualParked(t, today)),
-    [filteredTasks, today]
+    () => filteredTasks.filter(isAnnualCompliance),
+    [filteredTasks]
   )
   const activeTasks = useMemo(
-    () => filteredTasks.filter(t => !isAnnualParked(t, today)),
-    [filteredTasks, today]
+    () => filteredTasks.filter(t => !isAnnualCompliance(t)),
+    [filteredTasks]
   )
+
+  // Which half the board is showing. Focus composes on top of it rather than
+  // overriding it, so ticking both means "the annual work that needs doing now"
+  // instead of one silently winning.
+  const scopedTasks = annualOnly ? annualTasks : activeTasks
+
   // Focus mode: collapse the list to what is actually actionable right now —
   // overdue, due today, and anything waiting on approval. Opt-in, off by
   // default, so nobody's view changes unless they ask for it.
-  const focusedTasks = useMemo(() => activeTasks.filter(t =>
+  const focusedTasks = useMemo(() => scopedTasks.filter(t =>
     (!!t.due_date && t.due_date <= today && !['completed','cancelled'].includes(t.status)) ||
     t.approval_status === 'pending' || t.status === 'in_review'
-  ), [activeTasks, today])
+  ), [scopedTasks, today])
 
   const displayTasks = useMemo(
-    () => showAssignedByMe ? assignedByMeList : focusMode ? focusedTasks : activeTasks,
-    [showAssignedByMe, assignedByMeList, focusMode, focusedTasks, activeTasks]
+    () => showAssignedByMe ? assignedByMeList : focusMode ? focusedTasks : scopedTasks,
+    [showAssignedByMe, assignedByMeList, focusMode, focusedTasks, scopedTasks]
   )
 
-  // One row per compliance task title, however many clients it covers — the
-  // whole reason this section exists is that "GSTR-9" across 50 clients should
-  // read as one line, not fifty.
-  const annualGroups = useMemo(() => {
-    const byTitle = new Map<string, Task[]>()
-    for (const t of annualTasks) {
-      const list = byTitle.get(t.title)
-      if (list) list.push(t)
-      else byTitle.set(t.title, [t])
-    }
-    return [...byTitle.entries()]
-      .map(([title, list]) => ({
-        title,
-        tasks: [...list].sort((a, b) => (a.due_date ?? '').localeCompare(b.due_date ?? '')),
-      }))
-      .sort((a, b) => (a.tasks[0]?.due_date ?? '').localeCompare(b.tasks[0]?.due_date ?? ''))
-  }, [annualTasks])
+  // Handed to both filter bars (List and Board) via rightSlot, so the two views
+  // offer the same control in the same place rather than drifting apart.
+  //
+  // The count is shown even at zero on purpose: it is the only way to tell
+  // "no annual filings are due" from "no master task has been set to Annual
+  // yet in CA Compliance › Master Tasks", and the second is the likelier one
+  // on a fresh org.
+  const annualToggle = (
+    <label
+      title="Show only the compliance tasks that fall due once a year. Unticked, those tasks are hidden and everything else is shown."
+      style={{ display:'flex', alignItems:'center', gap:7, cursor:'pointer',
+        padding:'4px 10px', borderRadius:20, whiteSpace:'nowrap' as any,
+        border:`1px solid ${annualOnly ? 'rgba(217,119,6,0.55)' : 'var(--border)'}`,
+        background: annualOnly ? 'rgba(217,119,6,0.08)' : 'var(--surface-subtle)' }}>
+      <input
+        type="checkbox"
+        checked={annualOnly}
+        onChange={e => setAnnualOnly(e.target.checked)}
+        style={{ width:14, height:14, margin:0, cursor:'pointer',
+          accentColor:'rgb(217,119,6)' }}/>
+      {/* The mid amber, not a darker shade: this same value is what the CA
+          accents elsewhere in the file use as text on both themes. A darker
+          one reads fine on white and disappears on the dark surface. */}
+      <span style={{ fontSize:12, fontWeight:600,
+        color: annualOnly ? 'rgb(217,119,6)' : 'var(--text-primary)' }}>
+        Annual Compliance Tasks
+      </span>
+      <span style={{ fontSize:11, fontWeight:600, color:'var(--text-muted)' }}>
+        {annualTasks.length}
+      </span>
+    </label>
+  )
 
   // Subtasks load lazily on user click only
 
@@ -1101,100 +1114,6 @@ export function MyTasksView({
     </div>
   )
 
-  // ── Annual compliances (long-lead CA work) ───────────────────────────────
-  // One row per task title however many clients it covers, with an expander —
-  // "GSTR 9" across 50 clients reads as one line, not fifty.
-  // Rendered in two places: the 5th Kanban column (compact) and a collapsed
-  // block at the foot of the List view (wide), so neither view loses the work.
-  const AnnualGroups = ({ compact }: { compact: boolean }) => (
-    <>
-      {annualGroups.map(grp => {
-        const isOpen   = expandedAnnual.has(grp.title)
-        const earliest = grp.tasks[0]?.due_date ?? null
-        const latest   = grp.tasks[grp.tasks.length - 1]?.due_date ?? null
-        return (
-          <div key={grp.title} style={{ background:'var(--surface)', border:'1px solid var(--border)',
-            borderRadius: compact ? 8 : 12, borderLeft:'3px solid #d97706', overflow:'hidden' }}>
-            {/* Group row — one line per task title, regardless of client count */}
-            <button
-              title={grp.title}
-              onClick={() => setExpandedAnnual(prev => {
-                const s = new Set(prev)
-                s.has(grp.title) ? s.delete(grp.title) : s.add(grp.title)
-                return s
-              })}
-              style={{ width:'100%', display:'flex', alignItems:'center',
-                gap: compact ? 6 : 12, padding: compact ? '9px 10px' : '14px 18px',
-                background:'transparent', border:'none', cursor:'pointer', textAlign:'left',
-                fontFamily:'inherit' }}>
-              <span style={{ fontSize:11, color:'#d97706', flexShrink:0, display:'inline-block',
-                transition:'transform 0.15s', transform: isOpen ? 'rotate(0deg)' : 'rotate(-90deg)' }}>▾</span>
-              <span style={{ flexShrink:0, fontSize:9, fontWeight:700, background:'rgba(234,179,8,0.15)',
-                color:'#b45309', padding:'1px 4px', borderRadius:3 }}>CA</span>
-              <span style={{ flex:1, minWidth:0, fontSize: compact ? 13 : 14, fontWeight:700,
-                color:'var(--text-primary)', overflow:'hidden', whiteSpace:'nowrap', textOverflow:'ellipsis' }}>
-                {grp.title}
-              </span>
-              {!compact && (
-                <span style={{ flexShrink:0, fontSize:12, color:'var(--text-muted)' }}>
-                  {earliest ? fmtDate(earliest) : '—'}
-                  {latest && latest !== earliest ? ` – ${fmtDate(latest)}` : ''}
-                </span>
-              )}
-              <span style={{ flexShrink:0, fontSize: compact ? 10 : 11, fontWeight:700,
-                padding: compact ? '1px 7px' : '2px 9px', borderRadius:99,
-                background:'rgba(217,119,6,0.12)', color:'#d97706' }}>
-                {grp.tasks.length}{compact ? '' : ` client${grp.tasks.length!==1?'s':''}`}
-              </span>
-            </button>
-
-            {/* Expanded — the individual client tasks behind the single row */}
-            {isOpen && (
-              <div style={{ borderTop:'1px solid var(--border-light)' }}>
-                {grp.tasks.map(task => {
-                  const client = (task as any).client as {id:string;name:string;color:string}|null
-                  return (
-                    <div key={task.id}
-                      onClick={() => setSelTask(selTask?.id === task.id ? null : task)}
-                      style={ compact
-                        ? { display:'flex', alignItems:'center', gap:7, padding:'6px 10px',
-                            borderBottom:'1px solid var(--border-light)', cursor:'pointer',
-                            background:'var(--surface)' }
-                        : { display:'grid', gridTemplateColumns:'22px 1fr 150px 90px 16px',
-                            alignItems:'center', gap:10, padding:'8px 18px', minHeight:38,
-                            borderBottom:'1px solid var(--border-light)', cursor:'pointer',
-                            background:'var(--surface)' } }>
-                      <CircleBtn task={task}/>
-                      <div style={{ display:'flex', alignItems:'center', gap:5, minWidth:0,
-                        ...(compact ? { flex:1 } : {}) }}>
-                        {client && <span style={{ width:7, height:7, borderRadius:2, background:client.color, flexShrink:0 }}/>}
-                        <span style={{ fontSize: compact ? 12 : 13, color:'var(--text-primary)', overflow:'hidden',
-                          whiteSpace:'nowrap', textOverflow:'ellipsis' }}>
-                          {client?.name ?? 'No client'}
-                        </span>
-                      </div>
-                      <div style={{ fontSize: compact ? 10 : 12, color:'var(--text-muted)', flexShrink:0 }}>
-                        {compact ? '' : 'Due '}{task.due_date ? fmtDate(task.due_date) : '—'}
-                      </div>
-                      {!compact && (
-                        <div style={{ fontSize:11, color:'var(--text-muted)' }}>
-                          {typeof (task as any)._lead_days === 'number' ? `${(task as any)._lead_days}d lead` : ''}
-                        </div>
-                      )}
-                      <div title={task.priority}
-                        style={{ width:8, height:8, borderRadius:'50%', flexShrink:0,
-                          background: PRIORITY_CONFIG[task.priority]?.color ?? '#94a3b8' }}/>
-                    </div>
-                  )
-                })}
-              </div>
-            )}
-          </div>
-        )
-      })}
-    </>
-  )
-
   // ── Approval section early return ──────────────────────────────────────
   if (activeSection === 'approval') return (
     <>
@@ -1370,7 +1289,8 @@ export function MyTasksView({
         )}
 
         {/* Universal filter bar */}
-        <UniversalFilterBar clients={clients} members={members} showSearch showPriority showStatus showDueDate showAssignor showCreatedDate showUpdatedDate searchPlaceholder="Search tasks or clients…"/>
+        <UniversalFilterBar clients={clients} members={members} showSearch showPriority showStatus showDueDate showAssignor showCreatedDate showUpdatedDate searchPlaceholder="Search tasks or clients…"
+          rightSlot={showAssignedByMe ? undefined : annualToggle}/>
         {/* Sort bar */}
         <div style={{ display:'flex', alignItems:'center', gap:6, padding:'5px 18px', borderBottom:'1px solid var(--border-light)', background:'var(--surface)', flexShrink:0 }}>
           <span style={{ fontSize:11, color:'var(--text-muted)', marginLeft:'auto' }}>Sort:</span>
@@ -1901,32 +1821,6 @@ export function MyTasksView({
             )
           })}
 
-          {/* ── Annual compliances — same grouped rows as the board column, so
-                 List users still reach the parked work ── */}
-          {annualTasks.length > 0 && !showAssignedByMe && (
-            <div style={{ borderBottom:'1px solid var(--border-light)' }}>
-              <button onClick={() => setAnnualListOpen(v => !v)}
-                style={{ display:'flex', alignItems:'center', gap:6, padding:'6px 18px 5px',
-                  width:'100%', background:'none', border:'none', cursor:'pointer',
-                  fontFamily:'inherit', fontSize:10, fontWeight:700, textTransform:'uppercase',
-                  letterSpacing:'0.06em', color:'#d97706', textAlign:'left' }}>
-                {annualListOpen ? '▾' : '▸'} 🗓 Annual compliances
-                <span style={{ opacity:0.5, fontWeight:400, textTransform:'none' }}>
-                  ({annualTasks.length})
-                </span>
-                <span style={{ fontSize:10, color:'#d97706', opacity:0.6, fontWeight:400,
-                  textTransform:'none', marginLeft:4 }}>
-                  raised {CA_LONG_LEAD_DAYS}+ days early
-                </span>
-              </button>
-              {annualListOpen && (
-                <div style={{ padding:'0 18px 10px', display:'flex', flexDirection:'column', gap:8 }}>
-                  <AnnualGroups compact={false}/>
-                </div>
-              )}
-            </div>
-          )}
-
           {/* ── CA tasks triggering in next 3 days (owner/admin only) ── */}
           {upcomingCATriggers.length > 0 && !showAssignedByMe && (
             <CATriggerSection triggers={upcomingCATriggers} />
@@ -2141,7 +2035,8 @@ export function MyTasksView({
       )}
       <PageHeader/>
       {/* Universal filter bar */}
-      <UniversalFilterBar clients={clients} members={members} showSearch showPriority showDueDate showAssignor showCreatedDate showUpdatedDate/>
+      <UniversalFilterBar clients={clients} members={members} showSearch showPriority showDueDate showAssignor showCreatedDate showUpdatedDate
+        rightSlot={showAssignedByMe ? undefined : annualToggle}/>
 
       {/* ── Undo completion banners ── */}
       {pendingUndo.length > 0 && (
@@ -2524,33 +2419,6 @@ export function MyTasksView({
           })
         })()}
 
-        {/* ── 5th column: Annual compliances ──────────────────────────────
-            Deliberately rendered outside BOARD_COLS.map and with no drop
-            handler: 'annual' is not a task status, so letting a card be
-            dragged here would PATCH an invalid status. The four real columns
-            keep their existing behaviour untouched. */}
-        {annualTasks.length > 0 && (
-          <div style={{ width:272, flexShrink:0, borderRadius:10, overflow:'hidden',
-            maxHeight:'100%', display:'flex', flexDirection:'column',
-            background:'var(--border-light)', border:'1px solid rgba(217,119,6,0.35)' }}>
-            <div style={{ display:'flex', alignItems:'center', gap:7, padding:'11px 13px',
-              borderBottom:'1px solid var(--border)', flexShrink:0 }}>
-              <div style={{ width:9, height:9, borderRadius:'50%', background:'#d97706', flexShrink:0 }}/>
-              <span style={{ fontSize:13, fontWeight:600, color:'var(--text-primary)', flex:1 }}>
-                Annual compliances
-              </span>
-              <span style={{ fontSize:12, color:'var(--text-muted)' }}>{annualTasks.length}</span>
-            </div>
-            <div style={{ padding:'6px 10px 8px', fontSize:10, color:'var(--text-muted)',
-              lineHeight:1.5, borderBottom:'1px solid var(--border-light)' }}>
-              Raised {CA_LONG_LEAD_DAYS}+ days early — nothing to do yet. Returns to To do
-              within {CA_SURFACE_WITHIN_DAYS} days of the due date.
-            </div>
-            <div style={{ padding:8, display:'flex', flexDirection:'column', gap:7, overflowY:'auto', flex:1 }}>
-              <AnnualGroups compact/>
-            </div>
-          </div>
-        )}
       </div>
       <TaskDetailPanel task={selTask} members={members} clients={clients}
         currentUserId={currentUserId} userRole={userRole}
