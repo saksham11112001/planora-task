@@ -35,6 +35,12 @@ interface Props {
   showUpdatedDate?:   boolean
   searchPlaceholder?: string
   className?:         string
+  /**
+   * Rendered hard right, before the Clear-all button. For a control that
+   * belongs with the filters but is owned by the view — the Annual Compliance
+   * Tasks toggle in My Tasks is the first of them.
+   */
+  rightSlot?:         React.ReactNode
 }
 
 
@@ -43,7 +49,7 @@ export function UniversalFilterBar({
   showSearch = false, showPriority = true, showStatus = true,
   showDueDate = false, showAssignee = false, showAssignor = false,
   showCreatedDate = false, showUpdatedDate = false,
-  searchPlaceholder = 'Search…',
+  searchPlaceholder = 'Search…', rightSlot,
 }: Props) {
   const {
     search, clientId, priority, status, assigneeId, creatorId,
@@ -310,6 +316,13 @@ export function UniversalFilterBar({
             </div>
           )}
         </div>
+      )}
+
+      {/* marginLeft:auto here, not on Clear all, so the two sit together at the
+          right rather than the slot being stranded mid-row. Clear all keeps its
+          own auto margin for when no slot is passed. */}
+      {rightSlot && (
+        <div style={{ marginLeft:'auto', display:'flex', alignItems:'center' }}>{rightSlot}</div>
       )}
 
       {activeCount > 0 && (

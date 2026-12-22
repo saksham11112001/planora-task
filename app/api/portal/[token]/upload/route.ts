@@ -424,11 +424,31 @@ async function checkAndMarkDocsComplete({
   }
 
   if (allUploaded) {
-    // Mark task as docs complete
+    // Mark task as docs complete.
+    //
+    // custom_fields MERGES, it does not overwrite (CLAUDE.md rule 6). Writing
+    // the object wholesale here dropped every other key off the task — most
+    // importantly _assignment_id, which TasksFetcher keys the CA dedupe,
+    // _lead_days and _ca_annual off. A client finishing their uploads
+    // quietly severed the task from its master task, so it stopped counting as
+    // an annual compliance task and started looking like a duplicate.
+    //
+    // Read-then-merge rather than a jsonb concat because this goes through the
+    // supabase-js client, which has no operator for it. One extra read, only on
+    // the run where the last document lands.
+    const { data: existingTask } = await admin
+      .from('tasks')
+      .select('custom_fields')
+      .eq('id', taskId)
+      .maybeSingle()
+
     await admin
       .from('tasks')
       .update({
-        custom_fields: { _ca_compliance: true, _triggered: true, _docs_complete: true },
+        custom_fields: {
+          ...((existingTask?.custom_fields as Record<string, unknown> | null) ?? {}),
+          _ca_compliance: true, _triggered: true, _docs_complete: true,
+        },
       })
       .eq('id', taskId)
       // Only advance a task that is still open and un-submitted. The waiting
