@@ -95,7 +95,14 @@ export async function GET(
     period_due:   period.dueDate,
 
     // Carried forward from the previous cycle so a returning vendor confirms
-    // rather than re-keys. outstanding_amount is NOT among these.
+    // rather than re-keys — identity only. See CARRY_FORWARD_FIELDS.
+    //
+    // is_not_msme and msme_category are deliberately absent. They are the
+    // answers this period is asking for, and a vendor whose status changed
+    // since the last cycle must be able to say so on a form that is not
+    // already filled in with last time's reply. msme_category is still listed
+    // below because the column is no longer carried, so it reads null for a
+    // new period and pre-selects nothing.
     prefill: {
       udyam_number:        declaration?.udyam_number        ?? null,
       pan:                 declaration?.pan                 ?? null,
@@ -103,7 +110,6 @@ export async function GET(
       msme_category:       declaration?.msme_category       ?? null,
       nature_of_business:  declaration?.nature_of_business  ?? null,
       cert_url:            declaration?.cert_url            ?? null,
-      is_not_msme:         declaration?.is_not_msme         ?? false,
     },
     is_returning: !!prev?.submitted_at,
     previous: prev?.submitted_at ? {

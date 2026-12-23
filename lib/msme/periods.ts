@@ -164,22 +164,46 @@ export function nextPeriod(periodEnd: string): MsmePeriod {
 /**
  * Fields a returning vendor should NOT have to type again.
  *
- * Identity and registration details do not change between half-years; the
- * outstanding figure is the whole point of the new return. Pre-filling the
- * rest is the difference between a 30-second confirmation and re-keying a
- * form the vendor already filled six months ago — which is what drives
- * response rates down on the second cycle.
+ * The line is between IDENTITY and ANSWER.
  *
- * outstanding_amount and the payment proof are deliberately absent: carrying
- * a stale balance forward would let a vendor confirm a figure that is no
- * longer true without ever looking at it.
+ * Identity — who the vendor is and what they are registered as — does not
+ * change between half-years, and pre-filling it is the difference between a
+ * 30-second confirmation and re-keying a form the vendor filled six months
+ * ago. That is what keeps response rates up on the second cycle.
+ *
+ * An answer is what the vendor is being asked THIS period. Carrying one
+ * forward does not save typing; it supplies a reply nobody gave.
+ *
+ * NOT CARRIED, and why each one matters:
+ *
+ *   is_not_msme        Whether they are an MSME at all. Carried, it pre-ticked
+ *                      "we are not an MSME" on the form for a vendor who
+ *                      registered since — who then confirms a wrong answer
+ *                      without reading it. It also made the reports count an
+ *                      unanswered vendor as a declared Non-MSME, so the
+ *                      period comparison showed "no change" for someone who
+ *                      had simply not replied.
+ *
+ *   msme_category      Micro / small / medium, which Udyam recalculates every
+ *                      year from the previous year's turnover and investment.
+ *                      This is the heavier of the two: MSME-1 covers micro and
+ *                      small only, so a vendor who grew to medium stayed
+ *                      "small" and kept appearing in a return they no longer
+ *                      belong in — and one who shrank into scope was missed.
+ *
+ *   outstanding_amount The one figure the return turns on. Carrying it would
+ *   proof_url          let a vendor confirm a stale balance without looking,
+ *                      and last period's proof does not support this
+ *                      period's figure.
+ *
+ * nature_of_business and cert_url stay: the first is what the business does,
+ * the second is a registration document, not a period one. Both are facts
+ * about the vendor rather than answers about this half-year.
  */
 export const CARRY_FORWARD_FIELDS = [
-  'is_not_msme',
   'udyam_number',
   'pan',
   'udyam_registered_on',
-  'msme_category',
   'nature_of_business',
   'cert_url',
 ] as const

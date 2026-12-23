@@ -62,7 +62,8 @@ interface VendorInfo {
     msme_category?:       string | null
     nature_of_business?:  string | null
     cert_url?:            string | null
-    is_not_msme?:         boolean
+    /* is_not_msme is deliberately NOT in the prefill: the MSME question is
+       answered fresh every period. See lib/msme/periods.ts. */
   }
   is_returning?: boolean
   /** Last cycle's figures, shown as read-only context. */
@@ -162,18 +163,19 @@ export function MsmeVendorForm({ token }: { token: string }) {
           // period-specific one, so last cycle's upload still stands and the
           // vendor is not asked for the same PDF twice.
           if (pf.cert_url)         { setCertUrl(pf.cert_url); setCertCarried(true) }
-          // Only infer the MSME path for a vendor who actually declared
-          // before. is_not_msme defaults to false, and treating that default
-          // as an answer would silently pre-answer the first question.
+          // The MSME question is NOT pre-answered, for returning vendors
+          // either. It used to be, from is_not_msme carried off the previous
+          // declaration — so a vendor who was not an MSME last year opened
+          // the form with "No" already chosen and confirmed it without
+          // reading. A vendor who registered for Udyam since had to notice
+          // the wrong answer and change it.
           //
-          // An explicit ?a= choice from the email's one-click buttons always
-          // wins: a vendor who just pressed "No — we're not an MSME" must not
-          // be flipped back by what they answered six months ago.
-          const clicked = new URLSearchParams(window.location.search).get('a')
-          if (!clicked && d.is_returning) {
-            if (pf.is_not_msme === true)  setIsMsme(false)
-            if (pf.is_not_msme === false) setIsMsme(true)
-          }
+          // It is now the one thing every vendor states afresh each period.
+          // See CARRY_FORWARD_FIELDS in lib/msme/periods.ts for where the
+          // line between identity and answer is drawn.
+          //
+          // The ?a= one-click choice from the email still arrives through its
+          // own handler; nothing here competes with it any more.
         }
         setLoading(false)
       })
@@ -490,8 +492,9 @@ export function MsmeVendorForm({ token }: { token: string }) {
             padding: '12px 14px', marginBottom: 20,
           }}>
             <p style={{ margin: 0, fontSize: 12, color: '#1e40af', lineHeight: 1.65 }}>
-              ✓ <strong>Your details are already filled in</strong> from your last confirmation.
-              Please check they are still correct, then update your <strong>outstanding balance as on {asOnLabel}</strong>.
+              ✓ <strong>Your registration details are already filled in</strong> from your last
+              confirmation. Please check they are still correct, confirm whether you are an
+              MSME for this period, then update your <strong>outstanding balance as on {asOnLabel}</strong>.
             </p>
           </div>
         )}

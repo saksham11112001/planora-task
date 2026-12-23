@@ -20,8 +20,11 @@ test('registration details are carried into the next half-year', () => {
   }))
   assert.equal(out.udyam_number, 'UDYAM-MH-01-0000001')
   assert.equal(out.pan, 'AAAPL1234C')
-  assert.equal(out.msme_category, 'small')
   assert.equal(out.nature_of_business, 'manufacturer')
+  // The category is an answer, not identity: Udyam recalculates it yearly
+  // from turnover and investment, and carrying it kept a vendor who had
+  // grown to medium inside an MSME-1 return that covers micro and small.
+  assert.ok(!('msme_category' in out))
   assert.equal(out.udyam_registered_on, '2021-07-14')
   assert.equal(out.cert_url, 'r2:msme/cert.pdf')
 })
@@ -55,9 +58,16 @@ test('per-submission facts are not carried forward', () => {
   }
 })
 
-test('a non-MSME declaration carries its flag so the vendor is not re-asked blindly', () => {
+test('a non-MSME declaration does NOT carry its flag into the next period', () => {
+  // It used to. The consequence was a form that opened with "we are not an
+  // MSME" already chosen for a vendor who had registered for Udyam since —
+  // and reports that counted an unanswered vendor as a declared Non-MSME,
+  // so the period comparison read "no change" for someone who had not
+  // replied at all.
   const out = carryForward(decl({ is_not_msme: true, status: 'not_msme' }))
-  assert.equal(out.is_not_msme, true)
+  assert.ok(!('is_not_msme' in out))
+  // ...and the status itself was never carried, which stays true.
+  assert.ok(!('status' in out))
 })
 
 test('nothing to carry forward yields an empty patch, not nulls', () => {
@@ -69,10 +79,10 @@ test('nothing to carry forward yields an empty patch, not nulls', () => {
 })
 
 test('null fields are skipped rather than carried as null', () => {
-  const out = carryForward(decl({ udyam_number: null, pan: null, msme_category: 'micro' }))
+  const out = carryForward(decl({ udyam_number: null, pan: null, nature_of_business: 'trader' }))
   assert.ok(!('udyam_number' in out))
   assert.ok(!('pan' in out))
-  assert.equal(out.msme_category, 'micro')
+  assert.equal(out.nature_of_business, 'trader')
 })
 
 /* ── the vendor-row mirror ────────────────────────────────────────────────── */
