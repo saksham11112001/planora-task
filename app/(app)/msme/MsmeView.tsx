@@ -188,6 +188,14 @@ export function MsmeView({ userRole, orgName }: Props) {
   const [presumption,   setPresumption]   = useState<PresumptionPack | null>(null)
   const [buildingPack,  setBuildingPack]  = useState(false)
   const [showReports,   setShowReports]   = useState(false)
+  // ── Resetting a cycle ──
+  // Rare and destructive, so it is deliberately a two-step action: the dialog
+  // asks the server how many rows would go, and the confirm sends that number
+  // back for the server to re-check.
+  const [showReset,     setShowReset]     = useState(false)
+  const [resetInfo,     setResetInfo]     = useState<{ count: number; range_label: string } | null>(null)
+  const [resetBusy,     setResetBusy]     = useState(false)
+  const [resetWord,     setResetWord]     = useState('')
   // Creditors-ledger import: bill-wise outstanding from the firm's own books,
   // which is what makes the 43B(h) test exact rather than an estimate.
   const [showLedger,    setShowLedger]    = useState(false)
@@ -954,6 +962,45 @@ export function MsmeView({ userRole, orgName }: Props) {
     fetchVendors(true)
   }
 
+  // ── Reset this cycle ───────────────────────────────────────────────────────
+  // The page cannot count what a reset would remove: its vendor list excludes
+  // removed vendors, but their declarations are real rows and go too -- on the
+  // cycle this was built against, 17 of 66. So the server is asked, and the
+  // number it gives is what the firm confirms against.
+  async function openReset() {
+    if (!periodEnd) { showToast('No reporting period selected', 'error'); return }
+    setShowReset(true); setResetInfo(null); setResetWord('')
+    const res  = await fetch(`/api/msme/reset-period?period_end=${periodEnd}`)
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) {
+      setShowReset(false)
+      showToast(data.error ?? 'Could not read this cycle', 'error')
+      return
+    }
+    setResetInfo({ count: data.count, range_label: data.range_label })
+  }
+
+  async function handleReset() {
+    if (!periodEnd || !resetInfo) return
+    setResetBusy(true)
+    try {
+      const res = await fetch('/api/msme/reset-period', {
+        method:  'POST',
+        headers: { 'Content-Type': 'application/json' },
+        // Echoing the count back is the guard: a submission arriving between
+        // this dialog opening and the button being pressed makes the server
+        // refuse rather than remove a set the firm never saw.
+        body: JSON.stringify({ period_end: periodEnd, expected_count: resetInfo.count }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) { showToast(data.error ?? 'Could not reset this cycle', 'error'); return }
+      setShowReset(false)
+      showToast(`${resetInfo.range_label} reset — ${data.deleted} record${data.deleted === 1 ? '' : 's'} cleared`)
+      await fetchVendors()
+    } finally {
+      setResetBusy(false)
+    }
+  }
   // ── Copy link ──────────────────────────────────────────────────────────────
   async function handleCopyLink(vendorId: string) {
     setCopyingId(vendorId)
@@ -1478,6 +1525,13 @@ export function MsmeView({ userRole, orgName }: Props) {
           {vendors.length > 0 && period && (
             <button onClick={() => setShowReports(true)} style={{ ...primaryBtn, background: '#0f172a' }}>
               📑 Reports
+            </button>
+          )}
+          {canManage && (
+            <button onClick={openReset}
+              title="Clear every declaration collected for the half-year on screen"
+              style={{ ...ghostBtn, color: '#b91c1c', border: '1px solid #fecaca' }}>
+              ⟲ Reset this cycle
             </button>
           )}
           {vendors.some(v => v.cert_url) && (
@@ -3023,6 +3077,73 @@ export function MsmeView({ userRole, orgName }: Props) {
         </Modal>
       )}
 
+      {/* ── Reset cycle modal ── */}
+      {showReset && (
+        <Modal title="Reset this reporting cycle" onClose={() => { if (!resetBusy) setShowReset(false) }}>
+          {!resetInfo && (
+            <p style={{ margin: 0, fontSize: 13, color: '#64748b' }}>Checking this cycle…</p>
+          )}
+          {resetInfo && resetInfo.count === 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <p style={{ margin: 0, fontSize: 13, color: '#475569', lineHeight: 1.6 }}>
+                {resetInfo.range_label} holds no declarations, so there is nothing to reset.
+                Every vendor already reads “not contacted” for this half-year.
+              </p>
+              <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                <button onClick={() => setShowReset(false)} style={ghostBtn}>Close</button>
+              </div>
+            </div>
+          )}
+          {resetInfo && resetInfo.count > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <div style={{ background: '#fef2f2', border: '1px solid #fecaca', borderRadius: 10, padding: '12px 14px' }}>
+                <p style={{ margin: 0, fontSize: 13.5, fontWeight: 700, color: '#991b1b' }}>
+                  This clears {resetInfo.count} declaration record{resetInfo.count === 1 ? '' : 's'} for {resetInfo.range_label}.
+                </p>
+                <p style={{ margin: '4px 0 0', fontSize: 12, color: '#7f1d1d', lineHeight: 1.55 }}>
+                  Every vendor returns to “not contacted” for this half-year, including the ones
+                  who already answered. This cannot be undone from this screen.
+                </p>
+              </div>
+
+              {/* What a firm needs to know it is NOT losing, so the decision is
+                  made on the real consequences rather than on fear of them. */}
+              <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12, color: '#475569', lineHeight: 1.8 }}>
+                <li>Other reporting periods are untouched.</li>
+                <li>No vendor is deleted, and no billing slot is lost.</li>
+                <li>The sent-email audit log is kept — what went out stays on record.</li>
+                <li>Udyam number, PAN and certificates carry forward. Vendors re-declare only their MSME status.</li>
+              </ul>
+
+              <div>
+                <label htmlFor="msme-reset-word" style={{ display: 'block', fontSize: 12, fontWeight: 700, color: '#0f172a', marginBottom: 5 }}>
+                  Type RESET to confirm
+                </label>
+                <input id="msme-reset-word" value={resetWord} onChange={e => setResetWord(e.target.value)}
+                  placeholder="RESET" autoComplete="off" disabled={resetBusy}
+                  style={{
+                    width: '100%', border: '1px solid #e2e8f0', borderRadius: 8,
+                    padding: '8px 10px', fontSize: 13, fontWeight: 700, color: '#0f172a',
+                    letterSpacing: '0.05em',
+                  }} />
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                <button onClick={() => setShowReset(false)} disabled={resetBusy} style={ghostBtn}>Cancel</button>
+                <button onClick={handleReset}
+                  disabled={resetBusy || resetWord.trim().toUpperCase() !== 'RESET'}
+                  style={{
+                    ...primaryBtn, background: '#dc2626',
+                    opacity: (resetBusy || resetWord.trim().toUpperCase() !== 'RESET') ? 0.5 : 1,
+                    cursor:  (resetBusy || resetWord.trim().toUpperCase() !== 'RESET') ? 'default' : 'pointer',
+                  }}>
+                  {resetBusy ? 'Resetting…' : `Reset ${resetInfo.range_label}`}
+                </button>
+              </div>
+            </div>
+          )}
+        </Modal>
+      )}
       {/* ── Certificates modal ── */}
       {showCerts && (
         <Modal title={`Vendor Certificates (${vendors.filter(v => v.cert_url).length})`} onClose={() => setShowCerts(false)} wide>
