@@ -8,6 +8,7 @@ import { buildPresumptionPack } from '@/lib/msme/presumption'
 import { classifyBounce, bounceCopy } from '@/lib/msme/bounceKind'
 import type { BounceKind } from '@/lib/msme/bounceKind'
 import { msmeToday } from '@/lib/msme/today'
+import { describePeriod } from '@/lib/msme/periods'
 import { planSends, summarisePlan } from '@/lib/msme/sendEligibility'
 import type { PresumptionPack } from '@/lib/msme/presumption'
 import * as XLSX from 'xlsx'
@@ -1384,6 +1385,15 @@ export function MsmeView({ userRole, orgName }: Props) {
   const completedCount  = vendors.filter(v => v.status === 'submitted' || v.status === 'not_msme').length
   const exhaustedCount  = vendors.filter(v => v.email_count >= maxEmails && v.status === 'emailed').length
   const completionPct   = total > 0 ? Math.round((completedCount / total) * 100) : 0
+  // The page always opens on the most recent CLOSED half-year, because a
+  // declaration states its figures "as on" the period end and nobody can
+  // answer for a date still in the future (lib/msme/periods.ts -> currentPeriod).
+  // That default is right but silent: a firm coming back after filing sees last
+  // cycle's answers sitting there and reads them as this cycle's, or as data
+  // carried over from last year. Saying so out loud is this flag's whole job --
+  // it changes no data, no default, and no query.
+  const cycleClosed = !!period && total > 0 && msmeToday() > period.due_date
+  const nextCycleEnd = period?.next_period_end ?? null
   const counts = {
     pending:  vendors.filter(v => v.status === 'pending').length,
     emailed:  vendors.filter(v => v.status === 'emailed').length,
@@ -1575,6 +1585,38 @@ export function MsmeView({ userRole, orgName }: Props) {
         </div>
       )}
 
+      {/* ── Closed-cycle notice ──
+          Shown once the selected half-year's MSME-1 due date has passed. The
+          answers on screen are real, and they belong to THIS cycle only --
+          without this line a finished cycle is indistinguishable from a fresh
+          one that somehow arrived pre-filled. Offers the next half-year rather
+          than switching to it, because the default is deliberate. */}
+      {cycleClosed && period && (
+        <div style={{
+          background: '#f0fdfa', border: `1px solid ${ACCENT}35`, borderRadius: 12,
+          padding: '14px 16px', marginBottom: 20, display: 'flex', alignItems: 'center',
+          justifyContent: 'space-between', flexWrap: 'wrap', gap: 12,
+        }}>
+          <div style={{ minWidth: 280, flex: 1 }}>
+            <p style={{ margin: 0, fontWeight: 700, color: '#0f172a', fontSize: 13.5 }}>
+              ✓ This cycle has closed — you are viewing {period.range_label}
+            </p>
+            <p style={{ margin: '3px 0 0', fontSize: 12, color: '#475569', lineHeight: 1.55 }}>
+              MSME-1 for this half-year was due{' '}
+              {new Date(`${period.due_date}T00:00:00`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}
+              , and {completedCount} of {total} vendors responded. Every half-year is
+              collected separately, so these answers stay here and a later cycle starts
+              everyone at “not contacted”.
+            </p>
+          </div>
+          {nextCycleEnd && (
+            <button onClick={() => switchPeriod(nextCycleEnd)}
+              style={{ ...primaryBtn, whiteSpace: 'nowrap' }}>
+              Go to {describePeriod(nextCycleEnd).rangeLabel} →
+            </button>
+          )}
+        </div>
+      )}
       {/* ── Getting started banner (shown when no vendors yet) ── */}
       {/* Keyed on the vendor list, not on slots used. Slots are counted per
           financial year now, so on 1 April a firm reads 0 used and would have
