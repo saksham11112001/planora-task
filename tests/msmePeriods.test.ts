@@ -157,8 +157,34 @@ test('the outstanding amount is never carried forward', () => {
 test('identity and registration details are carried forward', () => {
   // These do not change between half-years, and re-keying them is what kills
   // response rates on the second cycle.
-  for (const f of ['udyam_number', 'pan', 'msme_category', 'nature_of_business',
-                   'udyam_registered_on', 'is_not_msme', 'cert_url']) {
+  for (const f of ['udyam_number', 'pan', 'nature_of_business',
+                   'udyam_registered_on', 'cert_url']) {
     assert.ok(CARRY_FORWARD_FIELDS.includes(f as never), `${f} should be carried forward`)
+  }
+})
+
+test('the declared MSME status and category are NOT carried forward', () => {
+  // The line this list draws is identity vs answer. These two are answers:
+  // what the vendor is being asked THIS period.
+  //
+  // is_not_msme pre-ticked "we are not an MSME" for a vendor who had
+  // registered for Udyam since, who then confirmed a wrong answer without
+  // reading it. msme_category is the heavier one — Udyam recalculates it
+  // every year from turnover and investment, and MSME-1 covers micro and
+  // small only, so a vendor who grew to medium stayed "small" and kept
+  // appearing in a return they no longer belonged in.
+  assert.ok(!CARRY_FORWARD_FIELDS.includes('is_not_msme' as never))
+  assert.ok(!CARRY_FORWARD_FIELDS.includes('msme_category' as never))
+})
+
+test('the list holds identity only — nothing a vendor is asked to declare', () => {
+  // A guard against the list quietly growing an answer back. Anything added
+  // here must be a fact about the vendor, not a reply about a half-year.
+  const answers = ['is_not_msme', 'msme_category', 'outstanding_amount',
+                   'proof_url', 'status', 'declarant_name', 'declared_at',
+                   'consent_at', 'submitted_at']
+  for (const f of answers) {
+    assert.ok(!CARRY_FORWARD_FIELDS.includes(f as never),
+      `${f} is an answer and must not be carried into a new period`)
   }
 })
