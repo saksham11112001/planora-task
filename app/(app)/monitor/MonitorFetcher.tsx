@@ -3,6 +3,7 @@ import { getSessionUser } from '@/lib/supabase/cached'
 import { getActiveOrgMembership } from '@/lib/supabase/activeOrg'
 import { MonitorView }  from './MonitorView'
 import { canDo }        from '@/lib/utils/permissionGate'
+import { isAnnualSchedule } from '@/lib/compliance/annualSchedule'
 import { redirect }     from 'next/navigation'
 
 // `description` is deliberately absent. Monitor never renders it — the only
@@ -94,6 +95,7 @@ export async function MonitorFetcher() {
     { count: undatedCount },
     { data: members },
     { data: clientsData },
+    { data: caAssignments },
   ] = await Promise.all([
     isOwnerOrAdmin
       ? Promise.resolve(true)
@@ -127,6 +129,16 @@ export async function MonitorFetcher() {
     supabase.from('org_members')
       .select('user_id, users(id, name)').eq('org_id', mb.org_id).eq('is_active', true),
     supabase.from('clients').select('id, name, color, status').eq('org_id', mb.org_id).order('name'),
+    // Cadence lookup for the Include > Annual filter. Two narrow columns and
+    // one join; it depends on nothing above, so it costs no extra round-trip.
+    //
+    // Not narrowed to the assignments actually on screen: that would need the
+    // task rows first (a second round-trip) and an .in() of up to a few
+    // thousand UUIDs in the query string. The org-wide read is the same shape
+    // TasksFetcher and CalendarFetcher already use, with a leaner select.
+    supabase.from('ca_client_assignments')
+      .select('id, master_task:ca_master_tasks(dates)')
+      .eq('org_id', mb.org_id),
   ])
 
   const tasks = datedTasks ?? []
@@ -149,6 +161,27 @@ export async function MonitorFetcher() {
   const memberById: Record<string, { id: string; name: string }> = {}
   memberList.forEach(m => { memberById[m.id] = m })
 
+  // ── Annual cadence, keyed by assignment ──────────────────────────────────
+  //
+  // A spawned CA task carries no cadence of its own, so annual-ness has to be
+  // read off its MASTER task: the number of entries in `dates` is the number
+  // of times it falls due in the financial year, and one means annual. See
+  // lib/compliance/annualSchedule.ts for why that beats a stored label.
+  //
+  // Keyed by assignment id, which is what the task carries in
+  // custom_fields._assignment_id. Deliberately the same derivation My Tasks
+  // uses, so the two screens can never disagree about which filings are
+  // annual.
+  //
+  // isAnnualSchedule returns null when there is no schedule to read; those are
+  // left out of the map so the task below lands on null rather than false.
+  // Null means "unknown", and unknown must not hide a statutory filing.
+  const annualByAssignment: Record<string, boolean> = {}
+  ;(caAssignments ?? []).forEach((a: any) => {
+    const annual = isAnnualSchedule((a.master_task as any)?.dates)
+    if (annual !== null) annualByAssignment[a.id] = annual
+  })
+
   const taskList = (tasks ?? []).map((t: any) => ({
     ...t,
     // No `description` key at all: undefined tells the detail panel to fetch
@@ -166,6 +199,13 @@ export async function MonitorFetcher() {
     // that returns thousands of rows.
     approver: null, creator: null, project: null,
     client: t.client_id ? (clientMap[t.client_id] ?? null) : null,
+    // Read-only, derived here and never written back. Null on anything that
+    // is not a CA task, and on a CA task with no _assignment_id -- one made by
+    // the importer or the client portal has no master task to ask. The view
+    // treats null as not annual, so such a task is never hidden.
+    _ca_annual: t.custom_fields?._ca_compliance === true
+      ? (annualByAssignment[t.custom_fields?._assignment_id] ?? null)
+      : null,
   }))
 
   // The query hitting its cap means the stats bar below is computed over a
