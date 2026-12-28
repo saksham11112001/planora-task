@@ -66,7 +66,7 @@ const BOARD_COLS = [
 
 // ── Annual compliance tasks ─────────────────────────────────────────────────
 // The board splits in two: work that recurs through the year, and the
-// once-a-year statutory filings. The "Annual Compliance Tasks" checkbox in the
+// once-a-year statutory filings. The "Annual" checkbox in the
 // filter bar swaps between them, and the two sets never overlap — unticked, an
 // annual task is not shown anywhere on this screen.
 //
@@ -327,7 +327,7 @@ export function MyTasksView({
     viewPrefKey('tasks_focus', currentUserId), false,
     v => typeof v === 'boolean',
   )
-  // Annual Compliance Tasks: ticked shows ONLY the once-a-year filings,
+  // The "Annual" checkbox: ticked shows ONLY the once-a-year filings,
   // unticked shows everything else and hides them.
   //
   // Deliberately NOT persisted, unlike focusMode. This one can hide an overdue
@@ -430,7 +430,7 @@ export function MyTasksView({
           one reads fine on white and disappears on the dark surface. */}
       <span style={{ fontSize:12, fontWeight:600,
         color: annualOnly ? 'rgb(217,119,6)' : 'var(--text-primary)' }}>
-        Annual Compliance Tasks
+        Annual
       </span>
       <span style={{ fontSize:11, fontWeight:600, color:'var(--text-muted)' }}>
         {annualTasks.length}

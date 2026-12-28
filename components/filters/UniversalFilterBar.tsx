@@ -37,8 +37,8 @@ interface Props {
   className?:         string
   /**
    * Rendered hard right, before the Clear-all button. For a control that
-   * belongs with the filters but is owned by the view — the Annual Compliance
-   * Tasks toggle in My Tasks is the first of them.
+   * belongs with the filters but is owned by the view — the "Annual" toggle
+   * in My Tasks is the first of them.
    */
   rightSlot?:         React.ReactNode
 }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { isAnnualSchedule, isAnnualComplianceTask } from '../lib/compliance/annualSchedule.ts'
 
 /**
- * The Annual Compliance Tasks toggle in My Tasks hides every task it does not
+ * The "Annual" toggle in My Tasks hides every task it does not
  * select, so a wrong answer here does not look like a bug — it looks like a
  * task that was never created. These pin the rule down.
  *

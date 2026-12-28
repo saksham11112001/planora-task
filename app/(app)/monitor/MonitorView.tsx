@@ -8,6 +8,7 @@ import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell, LineCh
 import { TaskDetailPanel } from '@/components/tasks/TaskDetailPanel'
 import { TruncationNotice } from '@/components/ui/TruncationNotice'
 import { isOverdue, fmtDate, localDayStr } from '@/lib/utils/format'
+import { isAnnualComplianceTask } from '@/lib/compliance/annualSchedule'
 import type { Task } from '@/types'
 
 interface MonTask {
@@ -35,6 +36,9 @@ interface MonTask {
   is_billable?: boolean
   billable_amount?: number | null
   custom_fields?: Record<string, any> | null
+  /** Derived in MonitorFetcher from the master task's schedule, never stored.
+   *  Null on a non-CA task, and on a CA task with no master task to ask. */
+  _ca_annual?: boolean | null
   assignee: { id: string; name: string } | null
   approver: { id: string; name: string } | null
   creator: { id: string; name: string } | null
@@ -215,6 +219,33 @@ export function MonitorView({ tasks: initialTasks, members, clients, currentUser
     return () => document.removeEventListener('mousedown', h)
   }, [dateOpen])
 
+  // ── Include state ────────────────────────────────────────────────────────
+  // Annual compliance tasks are IN by default, so Monitor opens on exactly the
+  // board it opened on before this control existed. Unticking strips the
+  // once-a-year statutory filings out to leave the day-to-day workload.
+  //
+  // Note the asymmetry with My Tasks, where ticking Annual shows ONLY the
+  // annual filings. There it is a two-way switch on one person's board; here
+  // it is an inclusion, because an org-wide overview that opened on nothing but
+  // once-a-year filings would be useless.
+  //
+  // Deliberately NOT persisted, unlike every filter above it. This one can
+  // hide an overdue statutory filing, and a preference that survives a reload
+  // is a preference somebody forgets is on.
+  const [includeAnnual,      setIncludeAnnual]      = useState(true)
+  const [includeOpen,        setIncludeOpen]        = useState(false)
+  const [alignIncludeRight,  setAlignIncludeRight]  = useState(false)
+  const includeRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!includeOpen) return
+    function h(e: MouseEvent) {
+      if (includeRef.current && !includeRef.current.contains(e.target as Node)) setIncludeOpen(false)
+    }
+    document.addEventListener('mousedown', h)
+    return () => document.removeEventListener('mousedown', h)
+  }, [includeOpen])
+
   const hasDateFilter = !!(duePreset || dueDateFrom || createdPreset || createdFrom || updatedPreset || updatedFrom)
   const activeDateLabel = duePreset
     ? DUE_PRESETS.find(p => p.value === duePreset)?.label ?? 'Date'
@@ -231,11 +262,15 @@ export function MonitorView({ tasks: initialTasks, members, clients, currentUser
   const activeFilterCount =
     (search ? 1 : 0) + filterStatus.length + filterPrio.length +
     filterClient.length + filterMember.length + filterType.length +
-    (hasDateFilter ? 1 : 0)
+    (hasDateFilter ? 1 : 0) +
+    // Unticking Annual REMOVES rows, so it is a filter and has to be counted
+    // and cleared. Ticking Subtasks adds rows, so it is not and is left alone.
+    (includeAnnual ? 0 : 1)
 
   function clearAllFilters() {
     setSearch('')
     setFilterStatus([]); setFilterPrio([]); setFilterClient([]); setFilterMember([]); setFilterType([])
+    setIncludeAnnual(true)
     clearDateFilters()
   }
 
@@ -581,6 +616,15 @@ export function MonitorView({ tasks: initialTasks, members, clients, currentUser
         )
         if (!typeMatch) return false
       }
+      // Annual compliance filings, when they have been switched off. The
+      // predicate is strict about `_ca_annual === true`, so a CA task whose
+      // cadence could not be read stays on the board rather than vanishing.
+      //
+      // That strictness also covers the on-demand subtasks: they arrive from
+      // /api/tasks, which does not derive `_ca_annual`, so a subtask of an
+      // annual filing is never hidden here even when its parent is. Erring
+      // towards showing a statutory step is the right way round to be wrong.
+      if (!includeAnnual && isAnnualComplianceTask(t)) return false
       // Due date range
       if (dueDateFrom && (!t.due_date || t.due_date < dueDateFrom)) return false
       if (dueDateTo   && (!t.due_date || t.due_date > dueDateTo))   return false
@@ -594,7 +638,7 @@ export function MonitorView({ tasks: initialTasks, members, clients, currentUser
       if (updatedTo   && updatedDate > updatedTo)   return false
       return true
     })
-  }, [tasks, subtasks, showSubtasks, search, filterStatus, filterPrio, filterClient, filterMember, filterType.join(','),
+  }, [tasks, subtasks, showSubtasks, includeAnnual, search, filterStatus, filterPrio, filterClient, filterMember, filterType.join(','),
       dueDateFrom, dueDateTo, createdFrom, createdTo, updatedFrom, updatedTo])
 
   // ── Current-month task slice ──────────────────────────────────────────────
@@ -611,7 +655,7 @@ export function MonitorView({ tasks: initialTasks, members, clients, currentUser
   // Overdue and Unassigned are subsets of the above (annotation stats).
   const hasFilters = !!(search || filterStatus.length || filterPrio.length || filterClient.length ||
     filterMember.length || filterType.length || duePreset || dueDateFrom ||
-    createdPreset || createdFrom || updatedPreset || updatedFrom)
+    createdPreset || createdFrom || updatedPreset || updatedFrom || !includeAnnual)
 
   const stats = useMemo(() => {
     // Subtasks are stripped back out here. `visible` carries them when the
@@ -1132,29 +1176,91 @@ export function MonitorView({ tasks: initialTasks, members, clients, currentUser
             { value: 'quick',     label: 'Quick tasks'   },
           ]}/>
 
-        {/* Include subtasks — off on every page load by design. Switching it on
-            fires one extra request; the count reassures that it loaded. */}
-        <label
-          title="Subtasks are normally hidden here. Turn this on to see work assigned to people through subtasks of someone else's task. Loads on demand — the stat tiles above stay on top-level tasks only."
-          style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12,
-            color: 'var(--text-secondary)', cursor: subtasksLoading ? 'wait' : 'pointer',
-            padding: '4px 10px', borderRadius: 20,
-            border: `1px solid ${showSubtasks ? 'var(--brand)' : 'var(--border)'}`,
-            background: showSubtasks ? 'rgba(13,148,136,0.08)' : 'var(--surface-subtle)' }}
-        >
-          <input
-            type="checkbox"
-            checked={showSubtasks}
-            onChange={e => setShowSubtasks(e.target.checked)}
-            disabled={subtasksLoading}
-            style={{ width: 13, height: 13, accentColor: 'var(--brand)', cursor: 'inherit' }}
-          />
-          {subtasksLoading
-            ? 'Loading subtasks…'
-            : showSubtasks
-              ? `Subtasks shown${subtasksLoaded ? ` (${subtasks.length}${subtasks.length >= SUBTASK_FETCH_LIMIT ? '+, newest first' : ''})` : ''}`
-              : 'Include subtasks'}
-        </label>
+        {/* ── Include ───────────────────────────────────────────────────────
+            Two opt-ins that change which ROWS the list may show, grouped
+            because they answer one question. Neither is a "which of these
+            tasks" pill like the five above: Subtasks ADDS rows that are
+            normally hidden, Annual REMOVES the once-a-year filings.
+
+            A dropdown rather than two more pills in a row that already holds a
+            search box, five selects, Clear and Date — and the panel has room to
+            say what each one does, which a pill never had. */}
+        <div ref={includeRef} style={{ position: 'relative' }}>
+          <button
+            onClick={() => {
+              if (!includeOpen && includeRef.current) {
+                const r = includeRef.current.getBoundingClientRect()
+                setAlignIncludeRight(r.left + 280 > window.innerWidth - 8)
+              }
+              setIncludeOpen(o => !o)
+            }}
+            title="Choose what the list below is allowed to show"
+            style={{ ...selectStyle(showSubtasks || !includeAnnual), display: 'flex', alignItems: 'center', gap: 5 }}>
+            {/* Spelled out rather than counted: a board somebody reads daily
+                must never hide rows behind a label that looks like a default. */}
+            {subtasksLoading
+              ? 'Include: loading…'
+              : showSubtasks && !includeAnnual ? 'Include: subtasks, no annual'
+              : showSubtasks                   ? 'Include: subtasks'
+              : !includeAnnual                 ? 'Include: no annual'
+              : 'Include'}
+            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" style={{ flexShrink: 0, opacity: 0.6 }}>
+              <path d="m6 9 6 6 6-6"/>
+            </svg>
+          </button>
+
+          {includeOpen && (
+            <div style={{ position: 'absolute', top: 'calc(100% + 6px)', ...(alignIncludeRight ? { right: 0 } : { left: 0 }), zIndex: 1000,
+              background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 12,
+              boxShadow: '0 10px 40px rgba(0,0,0,0.15)', padding: '10px 12px', minWidth: 280 }}>
+              <p style={{ fontSize: 10, fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase',
+                letterSpacing: '0.07em', margin: '0 0 8px' }}>Include</p>
+
+              {/* Subtasks — off on every page load by design. Switching it on
+                  fires one extra request; the count reassures that it loaded. */}
+              <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', padding: '5px 0',
+                cursor: subtasksLoading ? 'wait' : 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={showSubtasks}
+                  onChange={e => setShowSubtasks(e.target.checked)}
+                  disabled={subtasksLoading}
+                  style={{ width: 13, height: 13, marginTop: 2, accentColor: 'var(--brand)', cursor: 'inherit', flexShrink: 0 }}
+                />
+                <span>
+                  <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-primary)' }}>Subtasks</span>
+                  <span style={{ display: 'block', fontSize: 11, color: 'var(--text-muted)', lineHeight: 1.45, marginTop: 1 }}>
+                    {subtasksLoading
+                      ? 'Loading…'
+                      : showSubtasks
+                        ? `Shown${subtasksLoaded ? ` — ${subtasks.length}${subtasks.length >= SUBTASK_FETCH_LIMIT ? '+, newest first' : ''}` : ''}. The tiles above stay on top-level tasks.`
+                        : 'Work assigned to people through subtasks of someone else’s task. Loads on demand.'}
+                  </span>
+                </span>
+              </label>
+
+              {/* Annual — ticked by default, so Monitor opens on the same board
+                  it opened on before this control existed. See the state block
+                  for why this is an inclusion and My Tasks is a two-way switch. */}
+              <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', padding: '5px 0', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={includeAnnual}
+                  onChange={e => setIncludeAnnual(e.target.checked)}
+                  style={{ width: 13, height: 13, marginTop: 2, accentColor: 'var(--brand)', cursor: 'inherit', flexShrink: 0 }}
+                />
+                <span>
+                  <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-primary)' }}>Annual</span>
+                  <span style={{ display: 'block', fontSize: 11, color: 'var(--text-muted)', lineHeight: 1.45, marginTop: 1 }}>
+                    {includeAnnual
+                      ? 'Compliance tasks that fall due once a year are in the list. Untick to read the day-to-day workload on its own.'
+                      : 'The once-a-year compliance filings are hidden.'}
+                  </span>
+                </span>
+              </label>
+            </div>
+          )}
+        </div>
         {subtaskError && (
           <span style={{ fontSize: 11, color: '#dc2626' }}>{subtaskError}</span>
         )}
