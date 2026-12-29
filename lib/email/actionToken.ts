@@ -1,5 +1,7 @@
 import crypto from 'node:crypto'
-import { signingSecret } from './signingSecret'
+// `.ts` extension so bare Node can resolve it under the test runner. See
+// the note in marketingToken.ts.
+import { signingSecret } from './signingSecret.ts'
 
 // 7-day expiry for email action tokens
 const EXPIRY_MS = 7 * 24 * 60 * 60 * 1000
