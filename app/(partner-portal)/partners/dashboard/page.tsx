@@ -122,6 +122,26 @@ export default async function PartnerDashboardPage() {
   const msmeInvites    = (invites ?? []).filter(i => i.invite_type === 'msme')
   const partnerInvites = (invites ?? []).filter(i => i.invite_type === 'partner')
 
+  // Does this partner also belong to a firm on the main app?
+  //
+  // It decides one thing: whether the footer of the dashboard offers "open the
+  // app" or "set up your firm". Worth the query, because without it a partner
+  // who registered HERE first has no way through at all -- app/(app)/layout.tsx
+  // sends anyone with no membership straight back to this dashboard, and the
+  // onboarding branch that would let them create a firm sits on the very next
+  // line, never reached.
+  //
+  // Deliberately NOT getActiveOrgMembership: that resolves which org is active
+  // from a cookie, and the question here is only "any firm at all". A partner
+  // who has never opened the app has no active-org cookie to read.
+  const { data: anyMembership } = await admin
+    .from('org_members')
+    .select('id')
+    .eq('user_id', user.id)
+    .eq('is_active', true)
+    .limit(1).maybeSingle()
+  const hasFirm = !!anyMembership
+
   return (
     <PartnerDashboard
       partner={partner as any}
@@ -129,6 +149,7 @@ export default async function PartnerDashboardPage() {
       partnerInvites={partnerInvites as any}
       withdrawals={(withdrawals ?? []) as any}
       packByEmail={packByEmail}
+      hasFirm={hasFirm}
     />
   )
 }
