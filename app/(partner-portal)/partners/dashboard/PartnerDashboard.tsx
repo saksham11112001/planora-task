@@ -70,6 +70,9 @@ interface Props {
   partnerInvites: Invite[]
   withdrawals: Withdrawal[]
   packByEmail: Record<string, PackInfo>
+  /** Whether this partner belongs to any firm on the main app. Decides only
+   *  what the footer below offers -- see the bridge block in the markup. */
+  hasFirm: boolean
 }
 
 function fmtDate(iso: string) {
@@ -117,7 +120,7 @@ const inputStyle: React.CSSProperties = {
   outline: 'none', colorScheme: 'light', boxSizing: 'border-box',
 }
 
-export function PartnerDashboard({ partner, msmeInvites: initMsme, partnerInvites: initPartner, withdrawals: initWithdrawals, packByEmail }: Props) {
+export function PartnerDashboard({ partner, msmeInvites: initMsme, partnerInvites: initPartner, withdrawals: initWithdrawals, packByEmail, hasFirm }: Props) {
   const APP_URL = typeof window !== 'undefined' ? window.location.origin : ''
   const msmeReferralUrl    = `${APP_URL}/msme-landing?ref=${partner.referral_code}`
   const partnerReferralUrl = `${APP_URL}/partners/join?ref=${partner.referral_code}`
@@ -266,6 +269,57 @@ export function PartnerDashboard({ partner, msmeInvites: initMsme, partnerInvite
   const displayEarned   = earnedPaise !== null ? earnedPaise / 100 : commissionEst
   const displayAvail    = availPaise  !== null ? availPaise  / 100 : Math.max(0, commissionEst - paidDeducted / 100)
 
+  /**
+   * Bridge to the main app.
+   *
+   * A partner who registered HERE first has no firm, and app/(app)/layout.tsx
+   * sends anyone in that state straight back to this dashboard -- the branch
+   * that would send them to /onboarding to create one is the very next line and
+   * is never reached. So every route into upFloat dead-ended here, and this
+   * page had no outbound link but a mailto:.
+   *
+   * /onboarding itself works fine: it sits outside the (app) route group, is
+   * allow-listed in middleware.ts and has no partner guard. The path was never
+   * broken -- nothing pointed at it. This is that pointer, and it also gives a
+   * partner who DOES have a firm the way back this page never had either.
+   *
+   * Rendered inside <main>, never the sidebar: .partner-sidebar is display:none
+   * under 640px and this has to work on a phone.
+   *
+   * WHERE it renders depends on who is reading. With no firm this card IS the
+   * answer to "why am I in the Partner Portal when I wanted the app", so it
+   * goes first, above the tab content, where a confused person will actually
+   * find it. With a firm it is a convenience, so it goes last and keeps out of
+   * the way.
+   */
+  const bridgeCard = (
+    <div style={{
+      margin: hasFirm ? '32px 0 0' : '0 0 24px',
+      padding: '16px 18px', background: WHITE,
+      border: `1.5px solid ${hasFirm ? BORDER : 'rgba(13,148,136,0.35)'}`, borderRadius: 12,
+      display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+      flexWrap: 'wrap', gap: 14,
+    }}>
+      <div style={{ minWidth: 240, flex: 1 }}>
+        <div style={{ fontSize: 13, fontWeight: 700, color: DARK }}>
+          {hasFirm ? 'Your firm on upFloat' : 'Looking for the upFloat app?'}
+        </div>
+        <div style={{ fontSize: 12, color: MUTED, lineHeight: 1.5, marginTop: 3 }}>
+          {hasFirm
+            ? 'Same login, same account. This dashboard stays in the app sidebar under Partner Portal.'
+            : 'You are signed in — you just have no firm set up yet, so upfloat.co brings you here. Create one and you keep this dashboard too; it appears in the app sidebar under Partner Portal.'}
+        </div>
+      </div>
+      <a href={hasFirm ? '/dashboard' : '/onboarding'} style={{
+        flexShrink: 0, background: TEAL, color: WHITE, textDecoration: 'none',
+        borderRadius: 8, padding: '9px 18px', fontSize: 13, fontWeight: 700,
+        whiteSpace: 'nowrap',
+      }}>
+        {hasFirm ? 'Open the app →' : 'Set up my firm →'}
+      </a>
+    </div>
+  )
+
   return (
     <div style={{ height: '100vh', background: BG, colorScheme: 'light', fontFamily: "-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif", color: DARK, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
 
@@ -361,6 +415,7 @@ export function PartnerDashboard({ partner, msmeInvites: initMsme, partnerInvite
 
         {/* Main content */}
         <main style={{ flex: 1, overflowY: 'auto', padding: '32px 32px 80px', overscrollBehavior: 'contain' }}>
+          {!hasFirm && bridgeCard}
 
           {/* ── About ─────────────────────────────────────────────────── */}
           {/* ── Start Here: what this is + send invites, side by side ─── */}
@@ -851,6 +906,8 @@ export function PartnerDashboard({ partner, msmeInvites: initMsme, partnerInvite
             </div>
           )}
 
+
+          {hasFirm && bridgeCard}
         </main>
       </div>
 

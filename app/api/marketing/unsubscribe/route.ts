@@ -24,33 +24,27 @@
 // lib/email/unsubscribeHeaders.ts can be attached to marketing mail at all:
 // advertising one-click against a GET-only route would promise a capability
 // that answers 405.
+//
+// LEGACY SIGNATURES
+// -----------------
+// A link signed with the repo's development secret is still honoured here, and
+// only here. Five months of engagement email went out before EMAIL_ACTION_SECRET
+// was set, those links never expire, and a dead opt-out earns a spam report
+// rather than an unsubscribe. See verifyMarketingUnsubSig in
+// lib/email/marketingToken.ts for why that is safe on this route and on no
+// other, and for when it can be deleted.
 import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient }         from '@/lib/supabase/admin'
-import { marketingUnsubSig }         from '@/lib/email/marketingToken'
-import crypto                        from 'node:crypto'
+import { verifyMarketingUnsubSig }   from '@/lib/email/marketingToken'
 
 const HTML = { 'Content-Type': 'text/html; charset=utf-8' } as const
-
-/** Constant-time check on BYTES, not string length.
- *
- *  The length guard used to compare `s.length` to the expected string length
- *  and then hand both to timingSafeEqual, which throws when the byte lengths
- *  differ — so a multi-byte character made a tampered link a 500 instead of a
- *  clean refusal. */
-function signatureOk(u: string, s: string): boolean {
-  if (!u || !s) return false
-  const got      = Buffer.from(s)
-  const expected = Buffer.from(marketingUnsubSig(u))
-  if (got.length !== expected.length) return false
-  return crypto.timingSafeEqual(got, expected)
-}
 
 /** Renders the confirmation page. Changes nothing. */
 export async function GET(req: NextRequest) {
   const u = req.nextUrl.searchParams.get('u') ?? ''
   const s = req.nextUrl.searchParams.get('s') ?? ''
 
-  if (!signatureOk(u, s)) {
+  if (!verifyMarketingUnsubSig(u, s)) {
     return new NextResponse(
       page('Invalid link', 'This unsubscribe link is invalid or has been tampered with.'),
       { status: 400, headers: HTML },
@@ -75,7 +69,8 @@ export async function POST(req: NextRequest) {
   const u = req.nextUrl.searchParams.get('u') ?? ''
   const s = req.nextUrl.searchParams.get('s') ?? ''
 
-  if (!signatureOk(u, s)) {
+  const signedWith = verifyMarketingUnsubSig(u, s)
+  if (!signedWith) {
     return new NextResponse(
       page('Invalid link', 'This unsubscribe link is invalid or has been tampered with.'),
       { status: 400, headers: HTML },
@@ -95,6 +90,15 @@ export async function POST(req: NextRequest) {
       page('Something went wrong', 'We could not record that just now. Please try the link again, or reply to any of our emails and we will remove you by hand.'),
       { status: 500, headers: HTML },
     )
+  }
+
+  // Only counted once the write succeeded, so the log line means "a link
+  // signed with the old key really did opt someone out" rather than "a
+  // scanner touched one". GET is deliberately not logged: mail gateways and
+  // link scanners fetch it, and they would drown the signal.
+  if (signedWith === 'legacy') {
+    console.warn('[marketing/unsubscribe] honoured a legacy-signed link — '
+      + 'sent before EMAIL_ACTION_SECRET was set; see lib/email/marketingToken.ts')
   }
 
   return new NextResponse(page('You\'re unsubscribed', DONE_MSG), { headers: HTML })
